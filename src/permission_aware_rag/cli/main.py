@@ -1,5 +1,6 @@
 """The `parag` command line."""
 
+import time
 from typing import Annotated
 
 import typer
@@ -99,6 +100,74 @@ def demo_seed(
     console.print(f"Seeded {len(demo.DOCUMENTS)} documents. People:")
     for email, role in demo.PEOPLE.items():
         console.print(f"  {email}  {role}")
+
+
+@demo_app.command("synth")
+def demo_synth(
+    seed: Annotated[int, typer.Option(help="Seed for the synthetic org.")] = 7,
+    people: Annotated[int, typer.Option(help="Number of people.")] = 50,
+    documents: Annotated[int, typer.Option(help="Number of documents.")] = 2000,
+    reset: Annotated[bool, typer.Option(help="Delete all existing data first.")] = False,
+    check: Annotated[
+        bool, typer.Option(help="Compare what each person can see with the fake sources.")
+    ] = False,
+) -> None:
+    """Sync the synthetic Kestrel org from three fake sources, and optionally run the leak check."""
+    from permission_aware_rag.connectors.fake.world import kestrel_world, sync_world
+    from permission_aware_rag.identity.cache import PrincipalCache
+    from permission_aware_rag.leakcheck import check as leak_check
+
+    try:
+        world = kestrel_world(seed, people=people, documents=documents)
+    except ValueError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(2) from None
+    settings = Settings()
+    ingest = create_engine(
+        _url(settings.ingest_database_url, "PARAG_INGEST_DATABASE_URL"), poolclass=NullPool
+    )
+    started = time.monotonic()
+    try:
+        with ingest.begin() as conn:
+            if reset:
+                demo.reset(conn)
+            elif conn.execute(text("SELECT count(*) FROM parag.documents")).scalar_one():
+                console.print("Data exists already; use --reset to replace it.")
+                raise typer.Exit(1)
+            reports = sync_world(conn, world)
+    finally:
+        ingest.dispose()
+    table = Table(title=f"Synced the synthetic org (seed {seed}, {people} people)")
+    for col in ("source", "documents", "memberships", "identity links", "unresolved users"):
+        table.add_column(col, justify="right" if col != "source" else "left")
+    for r in reports:
+        table.add_row(r.source, str(r.added), str(r.memberships), str(r.links),
+                      str(r.unresolved_users))  # fmt: skip
+    console.print(table)
+    console.print(f"Synced in {time.monotonic() - started:.1f}s.")
+    if not check:
+        return
+
+    query = make_query_engine(
+        _url(settings.query_database_url, "PARAG_QUERY_DATABASE_URL"), poolclass=NullPool
+    )
+    started = time.monotonic()
+    try:
+        report = leak_check(query, PrincipalCache(), world.emails(), world.oracles())
+    except UnsafeQueryRole as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from None
+    finally:
+        query.dispose()
+    console.print(
+        f"Checked {report.people} people x {report.documents:,} documents = "
+        f"{report.pairs:,} pairs in {time.monotonic() - started:.1f}s: "
+        f"{len(report.leaks)} leaks, {len(report.over_denials)} over-denials."
+    )
+    for v in [*report.leaks, *report.over_denials][:20]:
+        console.print(f"  [red]{escape(str(v))}[/red]")
+    if not report.ok:
+        raise typer.Exit(1)
 
 
 @app.command()

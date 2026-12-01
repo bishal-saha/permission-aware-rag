@@ -106,3 +106,28 @@ def test_missing_url_is_explained(monkeypatch: pytest.MonkeyPatch) -> None:
     result = runner.invoke(app, ["db", "doctor"])
     assert result.exit_code == 2
     assert "PARAG_QUERY_DATABASE_URL" in result.output
+
+
+@pytest.mark.usefixtures("env")
+def test_demo_synth_check_is_clean() -> None:
+    result = runner.invoke(
+        app, ["demo", "synth", "--people", "10", "--documents", "80", "--reset", "--check"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "Checked 10 people x 80 documents = 800 pairs" in result.output
+    assert "0 leaks, 0 over-denials." in result.output
+
+
+@pytest.mark.usefixtures("env")
+def test_demo_synth_refuses_to_mix_with_existing_data() -> None:
+    seed()
+    result = runner.invoke(app, ["demo", "synth", "--people", "10", "--documents", "80"])
+    assert result.exit_code == 1
+    assert "use --reset" in result.output
+
+
+@pytest.mark.usefixtures("env")
+def test_demo_synth_too_small() -> None:
+    result = runner.invoke(app, ["demo", "synth", "--people", "3"])
+    assert result.exit_code == 2
+    assert "at least" in result.output
