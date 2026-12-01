@@ -6,6 +6,7 @@ Three connections, three roles:
     PARAG_QUERY_DATABASE_URL   member of parag_query only; every user query reads through it
 """
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,3 +22,8 @@ class Settings(BaseSettings):
     # The embedding model: a sentence-transformers model name (needs `uv sync --extra local`), or
     # "hash" for the offline test embedder. Must be 384-dimensional (the chunks.embedding column).
     embedding_model: str = "ibm-granite/granite-embedding-small-english-r2"
+    # The query API: the calling service authenticates with this key and names the user in the
+    # X-Parag-User header. `parag serve` refuses to start without a key.
+    api_key: SecretStr | None = None
+    # Readers whose estimated breadth is at or below this many chunks get the exact query path.
+    exact_path_max_chunks: int = 5000

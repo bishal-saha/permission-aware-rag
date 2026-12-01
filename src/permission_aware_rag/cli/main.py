@@ -212,6 +212,30 @@ def demo_synth(
 
 
 @app.command()
+def serve(
+    host: Annotated[str, typer.Option(help="Interface to listen on.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port to listen on.")] = 8080,
+) -> None:
+    """Run the query API (POST /query)."""
+    import uvicorn
+
+    from permission_aware_rag.api.app import create_app
+    from permission_aware_rag.ingest.embed import EmbedderUnavailable
+
+    settings = Settings()
+    if settings.api_key is None or not settings.api_key.get_secret_value():
+        console.print("[red]Set PARAG_API_KEY[/red]: callers authenticate with it.")
+        raise typer.Exit(2)
+    _url(settings.query_database_url, "PARAG_QUERY_DATABASE_URL")
+    try:
+        api = create_app(settings)
+    except EmbedderUnavailable as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(2) from None
+    uvicorn.run(api, host=host, port=port)
+
+
+@app.command()
 def principals(email: str) -> None:
     """List every principal a user holds (self, domain, publics, nested groups)."""
     engine = make_query_engine(
