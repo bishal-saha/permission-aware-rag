@@ -169,3 +169,19 @@ def test_ask_refuses_a_different_model(monkeypatch: pytest.MonkeyPatch) -> None:
     result = runner.invoke(app, ["ask", "refunds", "--as", "dave@contractor.example"])
     assert result.exit_code in (1, 2)  # 2 without the local extra, 1 with it (model mismatch)
     assert "Refund playbook" not in result.output
+
+
+@pytest.mark.usefixtures("env")
+def test_reset_also_unbinds_the_embedding_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    seed()
+    assert runner.invoke(app, ["ingest", "embed"]).exit_code == 0  # bound to hash-v1
+    from permission_aware_rag.ingest.embed import HashEmbedder
+
+    class Other(HashEmbedder):
+        name = "other-v1"
+
+    monkeypatch.setattr("permission_aware_rag.ingest.embed.make_embedder", lambda _: Other())
+    seed()  # --reset
+    result = runner.invoke(app, ["ingest", "embed"])
+    assert result.exit_code == 0, result.output
+    assert "with other-v1" in result.output

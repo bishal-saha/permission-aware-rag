@@ -1,6 +1,7 @@
-# Threat model (phase 2 draft)
+# Threat model (phase 3 draft)
 
-This grows with the project. Phases 1–2 cover the database layer, the sync and the fake sources.
+This grows with the project. Phases 1–3 cover the database layer, the sync, the fake sources,
+ingest and the query API.
 
 ## The invariant
 
@@ -15,7 +16,7 @@ the principals set for its transaction**, and sees nothing when none are set.
 |---|---|
 | The query service code that calls `scoped()` with a user's expanded principals | The caller's question text; anything a source returns |
 | Postgres, its roles and policies | Any SQL not written by the service |
-| The identity of the caller, as established by the service (IdP token or trusted header, phase 3) | |
+| The calling service that holds `PARAG_API_KEY`, and the user it names in `X-Parag-User` | A request without the key; anything in the question text |
 
 ## What enforces it
 
@@ -53,8 +54,12 @@ the principals set for its transaction**, and sees nothing when none are set.
    Documents and chunks are checked separately, chunks without a join, so a chunk readable while
    its document is not is caught. No leaks and no over-denials over 10,000 sequences. Rules and
    fixtures: [permission-model.md](permission-model.md).
-9. **No definer-rights views** in `parag` (a test fails if one appears).
-10. **Principal ids are validated** before they reach the setting: no control characters, so no
+9. **Search runs under row-level security on both paths.** `search()` only runs inside
+   `scoped()` on the query engine. The exact path's explicit `acl_principals && …` filter is there
+   for the planner, in addition to RLS. The leak test searches both paths for every person after
+   every step, and a planted search through the ingest role is caught.
+10. **No definer-rights views** in `parag` (a test fails if one appears).
+11. **Principal ids are validated** before they reach the setting: no control characters, so no
    newline can split one principal into two, and no leading or trailing
    whitespace, so two principals cannot differ only by a space. The database repeats the
    control-character rule as CHECK constraints on `memberships` and on document ACLs.
@@ -73,9 +78,21 @@ the principals set for its transaction**, and sees nothing when none are set.
   backup can bring back a version number a running process has already cached, so that process
   may serve old principal sets until the cache TTL (60 s by default) expires. Restart the query
   service after a restore.
-- **Counts and timing.** Row-level security filters rows, but an API that returns totals or takes
-  measurably longer for hidden matches can leak their existence. The query API (phase 3) returns no
-  totals; timing is measured in the benchmarks.
+- **The API trusts the user header from a key holder.** Anyone with `PARAG_API_KEY` can query as
+  any user. The key belongs to one calling service (an assistant backend) that has already
+  authenticated its user; keep it out of browsers and logs. Verifying end-user tokens (OIDC) in
+  parag itself is a later option.
+- **Counts.** The API returns no totals and never explains a short result: `complete: false` says
+  only that fewer than k chunks came back. The CLI's "fewer than k chunks found" is for operators.
+- **Timing.** The two query paths take different times, and the path depends on the reader's
+  breadth, so response time says something about how much the reader can see (their own breadth,
+  not other users' documents). The response also names the path. Accepted: it describes the
+  asker, not what is hidden from them.
+- **Breadth statistics.** `principal_stats` holds how many chunks carry each principal. The query
+  service can read it (it picks the path); the API never returns it. Stale statistics only pick a
+  slower or less complete path, never a wider one.
+- **Embedding model.** Searching an index with another model would return nonsense, not leaks; it
+  is refused (503) all the same, and switching is an explicit re-embed.
 - **Copied content.** If a user who may read a document pastes it somewhere else, the copy has the
   permissions of where it was pasted. Out of scope.
 - **Changes between syncs.** parag is as fresh as its last sync. A revoked share, an expired

@@ -69,7 +69,7 @@ dev = [
 [project.optional-dependencies]
 # The default embedding model (granite-embedding-small-english-r2) runs on sentence-transformers.
 # Without this extra, set PARAG_EMBEDDING_MODEL=hash (an offline test embedder, no model).
-local = ["sentence-transformers>=5.1", "torch>=2.8"]
+local = ["sentence-transformers>=6.3", "torch>=2.8"]
 
 # CPU wheels for torch: the default PyPI wheel on Linux pulls in gigabytes of CUDA libraries that an
 # embedding model of 48M parameters does not need.

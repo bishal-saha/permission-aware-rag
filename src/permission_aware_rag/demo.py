@@ -43,7 +43,10 @@ def reset(conn: Connection) -> None:
         text(
             "DELETE FROM parag.chunks; DELETE FROM parag.documents; "
             "DELETE FROM parag.identity_links; DELETE FROM parag.memberships; "
-            "DELETE FROM parag.sources"
+            "DELETE FROM parag.sources; "
+            # No embeddings are left, so no model is bound to the index any more.
+            "DELETE FROM parag.embedding_index; DELETE FROM parag.principal_stats; "
+            "UPDATE parag.chunk_stats SET chunks = 0, refreshed_at = now()"
         )
     )
 
