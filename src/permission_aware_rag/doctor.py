@@ -66,7 +66,8 @@ UNION ALL
 SELECT 'can read parag.' || c.relname
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = 'parag' AND c.relkind IN ('r', 'p', 'v', 'm')
-    AND c.relname NOT IN ('documents', 'chunks', 'memberships', 'sources', 'identity_state')
+    AND c.relname NOT IN ('documents', 'chunks', 'memberships', 'sources', 'identity_state',
+                          'embedding_index', 'principal_stats', 'chunk_stats')
     AND has_table_privilege(current_user, c.oid, 'SELECT')
 UNION ALL
 -- 4. Row-level security is really on, forced, and has exactly the expected policies.

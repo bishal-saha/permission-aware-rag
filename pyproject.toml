@@ -58,3 +58,23 @@ dev = [
     "ruff>=0.17.6",
     "testcontainers[postgres]>=4.15.0",
 ]
+
+[project.optional-dependencies]
+# The default embedding model (granite-embedding-small-english-r2) runs on sentence-transformers.
+# Without this extra, set PARAG_EMBEDDING_MODEL=hash (an offline test embedder, no model).
+local = ["sentence-transformers>=5.1", "torch>=2.8"]
+
+# CPU wheels for torch: the default PyPI wheel on Linux pulls in gigabytes of CUDA libraries that an
+# embedding model of 48M parameters does not need.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+# The local extra is optional: type-check without it installed.
+[[tool.mypy.overrides]]
+module = ["sentence_transformers", "sentence_transformers.*"]
+ignore_missing_imports = true

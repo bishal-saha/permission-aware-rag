@@ -131,3 +131,14 @@ def test_demo_synth_too_small() -> None:
     result = runner.invoke(app, ["demo", "synth", "--people", "3"])
     assert result.exit_code == 2
     assert "at least" in result.output
+
+
+@pytest.mark.usefixtures("env")
+def test_ingest_embed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PARAG_EMBEDDING_MODEL", "hash")
+    seed()
+    result = runner.invoke(app, ["ingest", "embed"])
+    assert result.exit_code == 0, result.output
+    assert "Embedded 5 chunks with hash-v1" in result.output
+    again = runner.invoke(app, ["ingest", "embed"])
+    assert "Embedded 0 chunks" in again.output

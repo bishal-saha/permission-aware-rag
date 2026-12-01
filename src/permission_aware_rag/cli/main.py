@@ -21,7 +21,9 @@ from permission_aware_rag.store import migrate
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
 db_app = typer.Typer(no_args_is_help=True, help="Database: migrations and checks.")
 demo_app = typer.Typer(no_args_is_help=True, help="The Kestrel Outfitters demo workspace.")
+ingest_app = typer.Typer(no_args_is_help=True, help="Ingest: embeddings.")
 app.add_typer(db_app, name="db")
+app.add_typer(ingest_app, name="ingest")
 app.add_typer(demo_app, name="demo")
 console = Console()
 
@@ -77,6 +79,45 @@ def db_doctor() -> None:
     console.print(
         f"[green]OK[/green] query role {escape(user)} cannot read around row-level security."
     )
+
+
+def _embed(settings: Settings, *, reembed: bool = False) -> None:
+    from permission_aware_rag.ingest.embed import (
+        EmbedderUnavailable,
+        ModelMismatch,
+        embed_pending,
+        make_embedder,
+    )
+
+    engine = create_engine(
+        _url(settings.ingest_database_url, "PARAG_INGEST_DATABASE_URL"), poolclass=NullPool
+    )
+    started = time.monotonic()
+    try:
+        report = embed_pending(engine, make_embedder(settings.embedding_model), reembed=reembed)
+    except EmbedderUnavailable as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(2) from None
+    except ModelMismatch as exc:
+        console.print(f"[red]{escape(str(exc))}[/red] (use --reembed to switch models)")
+        raise typer.Exit(1) from None
+    finally:
+        engine.dispose()
+    noun = "chunk" if report.embedded == 1 else "chunks"
+    console.print(
+        f"Embedded {report.embedded} {noun} with {escape(report.model)} "
+        f"in {time.monotonic() - started:.1f}s."
+    )
+
+
+@ingest_app.command("embed")
+def ingest_embed(
+    reembed: Annotated[
+        bool, typer.Option(help="Switch the index to the configured model: re-embed everything.")
+    ] = False,
+) -> None:
+    """Embed every chunk that has no embedding yet (as the ingest role)."""
+    _embed(Settings(), reembed=reembed)
 
 
 @demo_app.command("seed")

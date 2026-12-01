@@ -126,7 +126,9 @@ def clean_db(owner_engine: Engine) -> Iterator[None]:
         conn.execute(
             text(
                 "TRUNCATE parag.chunks, parag.documents, parag.identity_links, "
-                "parag.memberships, parag.sources RESTART IDENTITY CASCADE"
+                "parag.memberships, parag.sources, parag.embedding_index, "
+                "parag.principal_stats RESTART IDENTITY CASCADE; "
+                "UPDATE parag.chunk_stats SET chunks = 0"
             )
         )
     yield

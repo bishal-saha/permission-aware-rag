@@ -63,7 +63,8 @@ class LeakMachine(RuleBasedStateMachine):
             conn.execute(
                 text(
                     "TRUNCATE parag.chunks, parag.documents, parag.identity_links, "
-                    "parag.memberships, parag.sources RESTART IDENTITY CASCADE"
+                    "parag.memberships, parag.sources, parag.embedding_index, "
+                    "parag.principal_stats RESTART IDENTITY CASCADE"
                 )
             )
         self.world = kestrel_world(seed, people=people, documents=documents)

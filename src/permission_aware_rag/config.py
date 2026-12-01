@@ -18,3 +18,6 @@ class Settings(BaseSettings):
     # How long an expanded principal set may be reused (seconds). A membership change
     # invalidates it sooner; this is only the backstop.
     principal_cache_ttl_s: float = 60.0
+    # The embedding model: a sentence-transformers model name (needs `uv sync --extra local`), or
+    # "hash" for the offline test embedder. Must be 384-dimensional (the chunks.embedding column).
+    embedding_model: str = "ibm-granite/granite-embedding-small-english-r2"

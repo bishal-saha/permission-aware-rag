@@ -85,5 +85,29 @@ identity_state = Table(
     Column("membership_version", BigInteger, nullable=False),
 )
 
+embedding_index = Table(
+    "embedding_index",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("model", Text, nullable=False),
+    Column("dim", Integer, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+principal_stats = Table(
+    "principal_stats",
+    metadata,
+    Column("principal", Text, primary_key=True),
+    Column("chunks", BigInteger, nullable=False),
+)
+
+chunk_stats = Table(
+    "chunk_stats",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("chunks", BigInteger, nullable=False),
+    Column("refreshed_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
 # Tables whose rows are protected by row-level security (they carry acl_principals).
 PROTECTED_TABLES = ("documents", "chunks")
