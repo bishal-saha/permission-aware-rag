@@ -1,0 +1,108 @@
+"""The CLI against a real database: the phase-1 demo, end to end."""
+
+import pytest
+from conftest import Dsns
+from typer.testing import CliRunner
+
+from permission_aware_rag.cli.main import app
+
+runner = CliRunner()
+
+
+@pytest.fixture
+def env(dsns: Dsns, clean_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PARAG_OWNER_DATABASE_URL", dsns.owner)
+    monkeypatch.setenv("PARAG_INGEST_DATABASE_URL", dsns.ingest)
+    monkeypatch.setenv("PARAG_QUERY_DATABASE_URL", dsns.query)
+    monkeypatch.setenv("COLUMNS", "200")  # keep Rich tables on one line per row
+
+
+def seed() -> None:
+    result = runner.invoke(app, ["demo", "seed", "--reset"])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.usefixtures("env")
+def test_upgrade_is_idempotent() -> None:
+    result = runner.invoke(app, ["db", "upgrade"])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.usefixtures("env")
+@pytest.mark.parametrize(
+    ("email", "visible", "hidden"),
+    [
+        ("alice@kestrel.example", {"Staff handbook", "FY27 budget"}, {"Architecture overview"}),
+        (
+            "bob@kestrel.example",
+            {"Staff handbook", "Architecture overview", "checkout-service README"},
+            {"FY27 budget", "Refund playbook"},
+        ),
+        ("dave@contractor.example", {"Refund playbook"}, {"Staff handbook", "FY27 budget"}),
+        ("eve@elsewhere.example", set(), {"Staff handbook", "Refund playbook"}),
+    ],
+)
+def test_peek_shows_only_what_the_user_may_read(
+    email: str, visible: set[str], hidden: set[str]
+) -> None:
+    seed()
+    result = runner.invoke(app, ["peek", "--as", email])
+    assert result.exit_code == 0, result.output
+    for title in visible:
+        assert title in result.output
+    for title in hidden:
+        assert title not in result.output
+    assert f"{len(visible)} chunk" in result.output
+
+
+@pytest.mark.usefixtures("env")
+def test_principals_shows_nested_groups() -> None:
+    seed()
+    result = runner.invoke(app, ["principals", "bob@kestrel.example"])
+    assert result.exit_code == 0, result.output
+    assert "repo-team:kestrel/platform" in result.output.splitlines()
+    assert "group:gdrive:engineering" in result.output.splitlines()
+
+
+@pytest.mark.usefixtures("env")
+def test_seed_refuses_to_overwrite_without_reset() -> None:
+    seed()
+    result = runner.invoke(app, ["demo", "seed"])
+    assert result.exit_code == 1
+    assert "--reset" in result.output
+
+
+@pytest.mark.usefixtures("env")
+def test_doctor_ok_for_query_role() -> None:
+    result = runner.invoke(app, ["db", "doctor"])
+    assert result.exit_code == 0, result.output
+    assert "OK" in result.output
+
+
+def test_doctor_fails_for_owner(env: None, dsns: Dsns, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PARAG_QUERY_DATABASE_URL", dsns.owner)
+    result = runner.invoke(app, ["db", "doctor"])
+    assert result.exit_code == 1
+    assert "UNSAFE" in result.output
+
+
+def test_peek_refuses_an_unsafe_query_url(
+    env: None, dsns: Dsns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PARAG_QUERY_DATABASE_URL", dsns.owner)
+    result = runner.invoke(app, ["peek", "--as", "alice@kestrel.example"])
+    assert result.exit_code == 1
+    assert "unsafe query role" in result.output
+
+
+@pytest.mark.usefixtures("env")
+def test_bad_email_is_a_usage_error() -> None:
+    result = runner.invoke(app, ["peek", "--as", "not-an-email"])
+    assert result.exit_code == 2
+
+
+def test_missing_url_is_explained(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PARAG_QUERY_DATABASE_URL", raising=False)
+    result = runner.invoke(app, ["db", "doctor"])
+    assert result.exit_code == 2
+    assert "PARAG_QUERY_DATABASE_URL" in result.output

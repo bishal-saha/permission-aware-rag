@@ -1,10 +1,35 @@
 """The `parag` command line."""
 
-import typer
+from typing import Annotated
 
-from permission_aware_rag import __version__
+import typer
+from rich.console import Console
+from rich.markup import escape
+from rich.table import Table
+from sqlalchemy import create_engine, text
+from sqlalchemy.pool import NullPool
+
+from permission_aware_rag import __version__, demo
+from permission_aware_rag.config import Settings
+from permission_aware_rag.db import scoped
+from permission_aware_rag.doctor import UnsafeQueryRole, check_query_role, make_query_engine
+from permission_aware_rag.identity.expand import expand
+from permission_aware_rag.principals import InvalidPrincipal
+from permission_aware_rag.store import migrate
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
+db_app = typer.Typer(no_args_is_help=True, help="Database: migrations and checks.")
+demo_app = typer.Typer(no_args_is_help=True, help="The Kestrel Outfitters demo workspace.")
+app.add_typer(db_app, name="db")
+app.add_typer(demo_app, name="demo")
+console = Console()
+
+# The deliberately unfiltered query `peek` runs: no WHERE, no permission join. Only row-level
+# security decides what comes back.
+PEEK_SQL = text(
+    "SELECT d.source, d.title, c.text FROM parag.chunks c "
+    "JOIN parag.documents d ON d.id = c.document_id ORDER BY d.source, d.title"
+)
 
 
 @app.callback()
@@ -12,7 +37,116 @@ def main() -> None:
     """permission-aware-rag: documents and their source permissions, enforced in Postgres."""
 
 
+def _url(value: str | None, env: str) -> str:
+    if not value:
+        console.print(f"[red]Set {env}[/red] (see the README quick start).")
+        raise typer.Exit(2)
+    return value
+
+
 @app.command()
 def version() -> None:
     """Print the version."""
     typer.echo(f"permission-aware-rag {__version__}")
+
+
+@db_app.command("upgrade")
+def db_upgrade() -> None:
+    """Apply migrations (as the schema owner)."""
+    migrate.upgrade(_url(Settings().owner_database_url, "PARAG_OWNER_DATABASE_URL"))
+    console.print("Database is up to date.")
+
+
+@db_app.command("doctor")
+def db_doctor() -> None:
+    """Check that the query connection cannot read around row-level security."""
+    url = _url(Settings().query_database_url, "PARAG_QUERY_DATABASE_URL")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.connect() as conn:
+            user = conn.execute(text("SELECT current_user")).scalar_one()
+            problems = check_query_role(conn)
+    finally:
+        engine.dispose()
+    if problems:
+        console.print(f"[red]UNSAFE[/red] query role {escape(user)}:")
+        for p in problems:
+            console.print(f"  - {escape(p)}")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]OK[/green] query role {escape(user)} cannot read around row-level security."
+    )
+
+
+@demo_app.command("seed")
+def demo_seed(
+    reset: Annotated[bool, typer.Option(help="Delete all existing data first.")] = False,
+) -> None:
+    """Load the Kestrel Outfitters demo (as the ingest role)."""
+    engine = create_engine(
+        _url(Settings().ingest_database_url, "PARAG_INGEST_DATABASE_URL"), poolclass=NullPool
+    )
+    try:
+        with engine.begin() as conn:
+            if reset:
+                demo.reset(conn)
+            elif conn.execute(text("SELECT count(*) FROM parag.documents")).scalar_one():
+                console.print("Data exists already; use --reset to replace it.")
+                raise typer.Exit(1)
+            demo.seed(conn)
+    finally:
+        engine.dispose()
+    console.print(f"Seeded {len(demo.DOCUMENTS)} documents. People:")
+    for email, role in demo.PEOPLE.items():
+        console.print(f"  {email}  {role}")
+
+
+@app.command()
+def principals(email: str) -> None:
+    """List every principal a user holds (self, domain, publics, nested groups)."""
+    engine = make_query_engine(
+        _url(Settings().query_database_url, "PARAG_QUERY_DATABASE_URL"), poolclass=NullPool
+    )
+    try:
+        with engine.connect() as conn:
+            for p in sorted(expand(conn, email)):
+                typer.echo(p)
+    except InvalidPrincipal as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(2) from None
+    except UnsafeQueryRole as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from None
+    finally:
+        engine.dispose()
+
+
+@app.command()
+def peek(
+    as_user: Annotated[str, typer.Option("--as", help="Email of the user to query as.")],
+) -> None:
+    """Run an UNFILTERED query as a user and show what row-level security lets through."""
+    engine = make_query_engine(
+        _url(Settings().query_database_url, "PARAG_QUERY_DATABASE_URL"), poolclass=NullPool
+    )
+    try:
+        with engine.connect() as conn:
+            held = expand(conn, as_user)
+        with scoped(engine, held) as conn:
+            rows = conn.execute(PEEK_SQL).all()
+    except InvalidPrincipal as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(2) from None
+    except UnsafeQueryRole as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from None
+    finally:
+        engine.dispose()
+    table = Table(title=f"Unfiltered chunk query, run as {escape(as_user)}")
+    for col in ("source", "document", "chunk"):
+        table.add_column(col)
+    for row in rows:
+        table.add_row(escape(row.source), escape(row.title), escape(row.text))
+    console.print(table)
+    noun = "chunk" if len(rows) == 1 else "chunks"
+    console.print(f"{len(rows)} {noun} visible to {escape(as_user)}.")

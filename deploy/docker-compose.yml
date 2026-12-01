@@ -1,0 +1,38 @@
+# Local Postgres 18 + pgvector for development and the README quick start.
+# Development passwords only: never reuse them anywhere real.
+name: parag
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg18
+    environment:
+      POSTGRES_DB: parag
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres-dev
+    ports:
+      - "127.0.0.1:5433:5432"
+    configs:
+      - source: init-roles
+        target: /docker-entrypoint-initdb.d/10-roles.sql
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "parag"]
+      interval: 2s
+      retries: 30
+
+configs:
+  # Three logins, three jobs: the owner runs migrations, the ingest login writes, the query login
+  # reads through row-level security. The superuser is only used here, once.
+  init-roles:
+    content: |
+      CREATE ROLE parag_query NOLOGIN NOBYPASSRLS;
+      CREATE ROLE parag_ingest NOLOGIN NOBYPASSRLS;
+      CREATE ROLE parag_owner LOGIN PASSWORD 'owner-dev';
+      CREATE ROLE parag_app_ingest LOGIN PASSWORD 'ingest-dev' IN ROLE parag_ingest;
+      CREATE ROLE parag_app_query LOGIN PASSWORD 'query-dev' IN ROLE parag_query;
+      ALTER DATABASE parag OWNER TO parag_owner;
+      CREATE EXTENSION vector;
+
+volumes:
+  pgdata:

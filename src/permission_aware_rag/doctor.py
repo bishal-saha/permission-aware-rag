@@ -12,6 +12,7 @@ from sqlalchemy import Connection, Engine, create_engine, event
 # Each row is one problem, as text. No rows means the role is safe to query with.
 # pg_has_role(…, 'MEMBER') also counts roles current_user could SET ROLE to.
 _PROBLEMS_SQL = """
+SELECT problem FROM (
 SELECT 'connected as superuser (or can become one: ' || r.rolname || ')'
   FROM pg_roles r WHERE r.rolsuper AND pg_has_role(current_user, r.oid, 'MEMBER')
 UNION ALL
@@ -35,6 +36,8 @@ SELECT 'can write to parag.' || t
   FROM unnest(ARRAY['documents', 'chunks']) AS t
   WHERE to_regclass('parag.' || t) IS NOT NULL
     AND has_table_privilege(current_user, 'parag.' || t, 'INSERT,UPDATE,DELETE,TRUNCATE')
+) AS problems(problem)
+ORDER BY problem
 """
 
 
