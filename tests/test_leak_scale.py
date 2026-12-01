@@ -6,6 +6,7 @@ Also proves the check can fail: a connector with a planted mapping bug must prod
 import random
 import time
 from collections.abc import Iterable, Sequence
+from datetime import datetime
 
 import pytest
 from sqlalchemy import Engine
@@ -67,14 +68,15 @@ def test_full_size_org_syncs_and_checks_clean(ingest_engine: Engine, query_engin
 class IgnoresLimitedAccess(DriveConnector):
     """Planted bug: forgets `inherited_permissions_disabled` (limited-access folders)."""
 
-    def _effective(self, item_id: str, memo: dict[str, frozenset[str]]) -> frozenset[str]:
-        item = self.drive.items[item_id]
-        saved = item.inherited_permissions_disabled
-        item.inherited_permissions_disabled = False
+    def _effective(self, item_id: str) -> tuple[frozenset[str], datetime | None]:
+        saved = {i.id: i.inherited_permissions_disabled for i in self.drive.items.values()}
+        for item in self.drive.items.values():
+            item.inherited_permissions_disabled = False
         try:
-            return super()._effective(item_id, memo)
+            return super()._effective(item_id)
         finally:
-            item.inherited_permissions_disabled = saved
+            for item in self.drive.items.values():
+                item.inherited_permissions_disabled = saved[item.id]
 
 
 class TrustsUnverifiedEmails(GitHubConnector):

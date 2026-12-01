@@ -10,6 +10,11 @@ Native rules modelled (design §11.2 item 5):
 - Google groups contain users and other groups.
 
 Not modelled, so never granted: shared drives, publishing to the web, target audiences.
+
+The change feed (like Drive's changes API) reports items whose content, name, parents, trash state
+or permissions changed: a folder's change is reported for the folder, and the connector expands it
+to every file below. Group membership is never in the feed (the identity poll sees it), and a grant
+expiring is not an event (row-level security hides it at `valid_until`).
 """
 
 import random
@@ -20,11 +25,15 @@ from typing import Literal
 
 from permission_aware_rag.connectors.base import (
     Acl,
+    Change,
+    ChangeBatch,
+    ChangeKind,
     DocumentMeta,
     IdentityLink,
     PrincipalSnapshot,
 )
 from permission_aware_rag.connectors.fake.access import Access
+from permission_aware_rag.connectors.fake.feed import Catch, ChangeLog, batch, version_of
 
 SOURCE = "gdrive"
 PermissionType = Literal["user", "group", "domain", "anyone"]
@@ -62,6 +71,7 @@ class FakeDrive:
         self.groups: dict[str, set[str]] = {}  # group email -> member emails (users or groups)
         self.items: dict[str, DriveItem] = {}
         self._ids = 0
+        self.log = ChangeLog()
 
     # ---- building -------------------------------------------------------------------------
 
@@ -93,7 +103,16 @@ class FakeDrive:
     ) -> str:
         item_id = item_id or self._next("fi")
         self.items[item_id] = DriveItem(item_id, name, False, parent, content)
+        self.log.record(ChangeKind.DOCUMENT, item_id)
         return item_id
+
+    def edit(self, file_id: str, content: str) -> None:
+        self.items[file_id].content = content
+        self.log.record(ChangeKind.DOCUMENT, file_id)
+
+    def rename(self, item_id: str, name: str) -> None:
+        self.items[item_id].name = name
+        self.log.record(ChangeKind.DOCUMENT, item_id)
 
     def share(
         self,
@@ -110,14 +129,17 @@ class FakeDrive:
             self._next("p"), type_, role, target, view, allow_discovery, expires_at
         )
         self.items[item_id].permissions.append(perm)
+        self.log.record(ChangeKind.PERMISSIONS, item_id)
         return perm.id
 
     def unshare(self, item_id: str, permission_id: str) -> None:
         item = self.items[item_id]
         item.permissions = [p for p in item.permissions if p.id != permission_id]
+        self.log.record(ChangeKind.PERMISSIONS, item_id)
 
     def set_inherit(self, item_id: str, *, disabled: bool) -> None:
         self.items[item_id].inherited_permissions_disabled = disabled
+        self.log.record(ChangeKind.PERMISSIONS, item_id)
 
     def move(self, item_id: str, new_parent: str | None) -> None:
         if new_parent is not None and (
@@ -125,11 +147,13 @@ class FakeDrive:
         ):
             raise ValueError("cannot move a folder into itself")
         self.items[item_id].parent = new_parent
+        self.log.record(ChangeKind.PERMISSIONS, item_id)
 
     def delete(self, item_id: str) -> None:
         for child in [i.id for i in self.items.values() if i.parent == item_id]:
             self.delete(child)
-        self.items.pop(item_id, None)
+        if self.items.pop(item_id, None) is not None:
+            self.log.record(ChangeKind.DOCUMENT, item_id)
 
     def advance(self, delta: timedelta) -> None:
         self.now += delta
@@ -205,13 +229,27 @@ class FakeDrive:
 
     # ---- random native changes -------------------------------------------------------------
 
+    # What catches each of mutate's choices (see feed.Catch).
+    CATCHES: tuple[Catch, ...] = (
+        "changes", "changes", "changes", "changes", "identity", "identity", "clock", "changes",
+        "changes", "changes", "changes", "changes", "changes",
+    )  # fmt: skip
+
     def mutate(self, rng: random.Random) -> str:
         """Apply one random native change and describe it (for failure reports)."""
+        return self.mutate_caught(rng)[0]
+
+    def mutate_caught(self, rng: random.Random) -> tuple[str, Catch]:
+        """One random native change: its description and what catches it."""
+        choice = rng.randrange(len(self.CATCHES))
+        description = self._mutate(choice, rng)
+        return description, ("none" if description == "noop" else self.CATCHES[choice])
+
+    def _mutate(self, choice: int, rng: random.Random) -> str:
         people = sorted(self.users)
         groups = sorted(self.groups)
         items = sorted(self.items)
         folders = self.folders()
-        choice = rng.randrange(13)
         if choice == 0 and items:
             item = rng.choice(items)
             type_: PermissionType = rng.choice(("user", "user", "group", "domain", "anyone"))
@@ -282,7 +320,7 @@ class FakeDrive:
             files = self.files()
             if files:
                 file_id = rng.choice(files)
-                self.items[file_id].content += " (edited)"
+                self.edit(file_id, self.items[file_id].content + " (edited)")
                 return f"drive: edit {file_id}"
         if choice == 11:
             perms = [(i.id, p) for i in self.items.values() for p in i.permissions]
@@ -298,19 +336,21 @@ class FakeDrive:
             files = self.files()
             if files:
                 file_id = rng.choice(files)
-                self.items[file_id].name += " v2"
+                self.rename(file_id, self.items[file_id].name + " v2")
                 return f"drive: rename {file_id}"
         return "noop"
 
     def _replace(self, item_id: str, perm: DrivePermission) -> None:
         item = self.items[item_id]
         item.permissions = [perm if p.id == perm.id else p for p in item.permissions]
+        self.log.record(ChangeKind.PERMISSIONS, item_id)
 
 
 class DriveConnector:
     """Maps a FakeDrive to principals: the code path the oracle checks."""
 
     source = SOURCE
+    acl_depends_on_identity = False  # groups stay groups; memberships are expanded at query time
 
     def __init__(self, drive: FakeDrive, *, include_link_shares: bool = False) -> None:
         self.drive = drive
@@ -326,26 +366,68 @@ class DriveConnector:
         return PrincipalSnapshot(memberships=frozenset(pairs), links=links)
 
     def list_documents(self) -> list[DocumentMeta]:
-        return [
-            DocumentMeta(f, self.drive.items[f].name, f"https://drive.google.com/file/d/{f}")
-            for f in self.drive.files()
-        ]
+        return [m for f in self.drive.files() if (m := self.fetch_meta(f)) is not None]
+
+    def fetch_meta(self, external_id: str) -> DocumentMeta | None:
+        item = self.drive.items.get(external_id)
+        if item is None or item.is_folder:
+            return None
+        return DocumentMeta(
+            external_id,
+            item.name,
+            f"https://drive.google.com/file/d/{external_id}",
+            version=version_of(item.content),
+        )
+
+    def changes(self, since: str | None) -> ChangeBatch:
+        entries, cursor, complete = self.drive.log.since(since)
+        out: list[Change] = []
+        for kind, item_id in entries:
+            item = self.drive.items.get(item_id) if item_id is not None else None
+            if item is not None and item.is_folder:
+                # A folder's change reaches every file below it (permissions are inherited).
+                out += [Change(ChangeKind.PERMISSIONS, f) for f in self._files_below(item_id)]
+            elif item_id is not None:
+                out.append(Change(kind, item_id))  # a file, or an id that no longer exists
+        return batch(out, cursor, complete)
+
+    def _files_below(self, folder: str | None) -> list[str]:
+        below: list[str] = []
+        frontier = [folder]
+        while frontier:
+            parent = frontier.pop()
+            for item in self.drive.items.values():
+                if item.parent == parent:
+                    if item.is_folder:
+                        frontier.append(item.id)
+                    else:
+                        below.append(item.id)
+        return sorted(below)
 
     def fetch_content(self, external_id: str) -> str:
         return self.drive.items[external_id].content
 
     def fetch_acl(self, external_id: str) -> Acl:
-        return Acl(principals=frozenset(self._effective(external_id, {})))
+        principals, valid_until = self._effective(external_id)
+        return Acl(principals=principals, valid_until=valid_until)
 
-    def _effective(self, item_id: str, memo: dict[str, frozenset[str]]) -> frozenset[str]:
-        if item_id in memo:
-            return memo[item_id]
-        item = self.drive.items[item_id]
-        own = frozenset(p for perm in item.permissions if (p := self._map(perm)) is not None)
-        if item.parent is not None and not item.inherited_permissions_disabled:
-            own |= self._effective(item.parent, memo)
-        memo[item_id] = own
-        return own
+    def _effective(self, item_id: str) -> tuple[frozenset[str], datetime | None]:
+        """The principals that may read an item, and the earliest expiry among the grants that
+        put them there (None: nothing expires)."""
+        principals: set[str] = set()
+        expiries: list[datetime] = []
+        node: DriveItem | None = self.drive.items[item_id]
+        while node is not None:
+            for perm in node.permissions:
+                p = self._map(perm)
+                if p is not None:
+                    principals.add(p)
+                    if perm.expires_at is not None:
+                        expiries.append(perm.expires_at)
+            if node.parent is None or node.inherited_permissions_disabled:
+                break
+            node = self.drive.items[node.parent]
+        return frozenset(principals), min(expiries, default=None)
 
     def _map(self, perm: DrivePermission) -> str | None:
         """One native permission as a principal, or None when it must grant nothing."""

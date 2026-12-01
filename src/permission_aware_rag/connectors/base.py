@@ -8,11 +8,17 @@ Source users that are not known by email (a GitHub login, a Confluence account i
 `source_users`. The sync resolves them through `identity_links`, and only a VERIFIED link counts:
 an account parag cannot tie to an email gets no access (fail closed).
 
-Incremental changes (`changes(since)`) arrive in phase 4.
+Incremental changes (`changes(since)`, phase 4) are HINTS: "something about these documents (or
+about who is in which group) may have changed". The sync never trusts an event's payload; it reads
+the current state back from the source for every id it is told about. That makes events idempotent
+and order-free, and a deleted document is simply one whose `fetch_meta` returns None. Whatever a
+source does not report reaches parag through the identity poll or the periodic reconcile.
 """
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
 from typing import Protocol
 
 
@@ -26,6 +32,9 @@ class DocumentMeta:
     title: str
     url: str | None = None
     mime_type: str = "text/plain"  # how fetch_content's text is to be parsed
+    # The source's own revision marker (Drive md5Checksum, a Confluence version, a git blob sha).
+    # Set and unchanged: a reconcile skips fetching the content. None: always fetch.
+    version: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +43,9 @@ class Acl:
 
     principals: frozenset[str] = field(default_factory=frozenset)
     source_users: frozenset[str] = field(default_factory=frozenset)
+    # The earliest moment one of the grants behind this ACL expires (Drive `expirationTime`).
+    # Past it the document is hidden (fail closed) until a sync recomputes the ACL.
+    valid_until: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +71,34 @@ class PrincipalSnapshot:
     links: frozenset[IdentityLink] = field(default_factory=frozenset)
 
 
+class ChangeKind(StrEnum):
+    DOCUMENT = "document"
+    """Content, metadata, ACL or existence may have changed: read the document back in full."""
+    PERMISSIONS = "permissions"
+    """Only who may read it may have changed: read the metadata and the ACL, never the content."""
+    IDENTITY = "identity"
+    """Memberships or identity links changed: run the identity pass (no document id)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    kind: ChangeKind
+    external_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeBatch:
+    """What changed since a cursor, and the cursor to ask from next time.
+
+    `complete=False` means the source cannot say (the cursor is too old, the feed was reset): the
+    caller must reconcile, and must not store this cursor as covering anything.
+    """
+
+    changes: tuple[Change, ...]
+    cursor: str
+    complete: bool = True
+
+
 class Connector(Protocol):
     @property
     def source(self) -> str: ...
@@ -70,3 +110,17 @@ class Connector(Protocol):
     def fetch_content(self, external_id: str) -> str: ...
 
     def fetch_acl(self, external_id: str) -> Acl: ...
+
+    def fetch_meta(self, external_id: str) -> DocumentMeta | None:
+        """One document's metadata, or None when it no longer exists (or is no longer listed)."""
+        ...
+
+    def changes(self, since: str | None) -> ChangeBatch:
+        """Changes after `since`. With None: no changes, just the current cursor (to start from)."""
+        ...
+
+    @property
+    def acl_depends_on_identity(self) -> bool:
+        """True when ACLs are flattened through memberships or links (Confluence restrictions,
+        GitHub collaborators), so an identity change must be followed by an ACL pass."""
+        ...

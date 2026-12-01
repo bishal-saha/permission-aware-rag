@@ -11,6 +11,10 @@ Native rules modelled (design §11.2 item 5):
 
 Not modelled, so never granted: anonymous access, space admins reading restricted pages, RBAC
 "content roles" (detected and refused by the real connector, phase 7).
+
+Changes (v1 polls, like CQL `lastmodified > cursor`): only page edits, renames and new pages are
+reported. Restrictions, space permissions, moves and deletions are not (the reconcile finds them);
+groups and hidden emails reach parag through the identity poll.
 """
 
 import random
@@ -19,11 +23,15 @@ from typing import Literal
 
 from permission_aware_rag.connectors.base import (
     Acl,
+    Change,
+    ChangeBatch,
     DocumentMeta,
     IdentityLink,
     PrincipalSnapshot,
 )
+from permission_aware_rag.connectors.base import ChangeKind as Kind
 from permission_aware_rag.connectors.fake.access import Access
+from permission_aware_rag.connectors.fake.feed import Catch, ChangeLog, batch, version_of
 
 SOURCE = "confluence"
 Ref = tuple[Literal["account", "group"], str]
@@ -60,6 +68,7 @@ class FakeConfluence:
         self.spaces: dict[str, Space] = {}
         self.pages: dict[str, Page] = {}
         self._ids = 0
+        self.log = ChangeLog()
 
     # ---- building -------------------------------------------------------------------------
 
@@ -87,7 +96,16 @@ class FakeConfluence:
     def add_page(self, space: str, title: str, content: str, parent: str | None = None) -> str:
         page_id = self._next("pg-")
         self.pages[page_id] = Page(page_id, space, parent, title, content)
+        self.log.record(Kind.DOCUMENT, page_id)
         return page_id
+
+    def edit(self, page_id: str, content: str) -> None:
+        self.pages[page_id].content = content
+        self.log.record(Kind.DOCUMENT, page_id)
+
+    def rename(self, page_id: str, title: str) -> None:
+        self.pages[page_id].title = title
+        self.log.record(Kind.DOCUMENT, page_id)
 
     def set_view_restriction(self, page_id: str, refs: set[Ref] | None) -> None:
         self.pages[page_id].view = None if refs is None else frozenset(refs)
@@ -160,11 +178,25 @@ class FakeConfluence:
         options += [("group", g) for g in sorted(self.groups)]
         return rng.choice(options) if options else None
 
+    # What catches each of mutate's choices (see feed.Catch).
+    CATCHES: tuple[Catch, ...] = (
+        "reconcile", "reconcile", "reconcile", "reconcile", "reconcile", "identity", "reconcile",
+        "changes", "reconcile", "identity", "changes", "changes",
+    )  # fmt: skip
+
     def mutate(self, rng: random.Random) -> str:
+        return self.mutate_caught(rng)[0]
+
+    def mutate_caught(self, rng: random.Random) -> tuple[str, Catch]:
+        """One random native change: its description and what catches it."""
+        choice = rng.randrange(len(self.CATCHES))
+        description = self._mutate(choice, rng)
+        return description, ("none" if description == "noop" else self.CATCHES[choice])
+
+    def _mutate(self, choice: int, rng: random.Random) -> str:
         pages = sorted(self.pages)
         spaces = sorted(self.spaces)
         groups = sorted(self.groups)
-        choice = rng.randrange(10)
         if choice == 0 and spaces and (ref := self._random_ref(rng)):
             key = rng.choice(spaces)
             self.grant_space(key, ref)
@@ -220,6 +252,14 @@ class FakeConfluence:
             acc = self.accounts[rng.choice(sorted(self.accounts))]
             acc.email_visible = not acc.email_visible
             return f"confluence: {acc.id} email_visible={acc.email_visible}"
+        if choice == 10 and pages:
+            page = rng.choice(pages)
+            self.edit(page, self.pages[page].content + " (edited)")
+            return f"confluence: edit {page}"
+        if choice == 11 and pages:
+            page = rng.choice(pages)
+            self.rename(page, self.pages[page].title + " v2")
+            return f"confluence: rename {page}"
         return "noop"
 
 
@@ -227,6 +267,7 @@ class ConfluenceConnector:
     """Maps a FakeConfluence to principals: the code path the oracle checks."""
 
     source = SOURCE
+    acl_depends_on_identity = True  # restricted pages are flattened to accounts
 
     def __init__(self, confluence: FakeConfluence) -> None:
         self.c = confluence
@@ -246,10 +287,22 @@ class ConfluenceConnector:
         return PrincipalSnapshot(user_memberships=members, links=links)
 
     def list_documents(self) -> list[DocumentMeta]:
-        return [
-            DocumentMeta(p.id, p.title, f"https://kestrel.atlassian.net/wiki/pages/{p.id}")
-            for p in sorted(self.c.pages.values(), key=lambda p: p.id)
-        ]
+        return [m for p in sorted(self.c.pages) if (m := self.fetch_meta(p)) is not None]
+
+    def fetch_meta(self, external_id: str) -> DocumentMeta | None:
+        page = self.c.pages.get(external_id)
+        if page is None:
+            return None
+        return DocumentMeta(
+            page.id,
+            page.title,
+            f"https://kestrel.atlassian.net/wiki/pages/{page.id}",
+            version=version_of(page.content),
+        )
+
+    def changes(self, since: str | None) -> ChangeBatch:
+        entries, cursor, complete = self.c.log.since(since)
+        return batch([Change(kind, page) for kind, page in entries], cursor, complete)
 
     def fetch_content(self, external_id: str) -> str:
         return self.c.pages[external_id].content
