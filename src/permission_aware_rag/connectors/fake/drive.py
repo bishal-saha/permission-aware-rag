@@ -211,7 +211,7 @@ class FakeDrive:
         groups = sorted(self.groups)
         items = sorted(self.items)
         folders = self.folders()
-        choice = rng.randrange(12)
+        choice = rng.randrange(13)
         if choice == 0 and items:
             item = rng.choice(items)
             type_: PermissionType = rng.choice(("user", "user", "group", "domain", "anyone"))
@@ -294,6 +294,12 @@ class FakeDrive:
                     new = replace(perm, view=None if perm.view else "metadata")
                 self._replace(item_id, new)
                 return f"drive: {perm.id} on {item_id} -> {new}"
+        if choice == 12:
+            files = self.files()
+            if files:
+                file_id = rng.choice(files)
+                self.items[file_id].name += " v2"
+                return f"drive: rename {file_id}"
         return "noop"
 
     def _replace(self, item_id: str, perm: DrivePermission) -> None:

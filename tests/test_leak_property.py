@@ -90,7 +90,7 @@ class LeakMachine(RuleBasedStateMachine):
         report = check(
             self.query,
             self.cache,
-            self.world.emails(),
+            self.world.check_emails(),
             self.world.oracles(),
             include_link_shares=self.include_link_shares,
         )

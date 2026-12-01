@@ -324,9 +324,9 @@ def test_failure_halfway_leaves_the_previous_state(
     assert "c" not in visible(query_engine, [BOB])
 
 
-def test_invalid_principal_from_a_connector_is_refused(
-    ingest_engine: Engine, connector: ListConnector
+def test_invalid_principal_from_a_connector_grants_nothing(
+    ingest_engine: Engine, query_engine: Engine, connector: ListConnector
 ) -> None:
     connector.docs["a"].acl = Acl(frozenset({"user:Alice@Kestrel.example"}))
-    with pytest.raises(ConnectorError):
-        sync(ingest_engine, connector)
+    assert sync(ingest_engine, connector).rejected_principals == 1
+    assert visible(query_engine, [ALICE]) == {}

@@ -22,7 +22,7 @@ pytestmark = pytest.mark.usefixtures("clean_db")
 
 
 def run_check(world: World, query_engine: Engine, cache: PrincipalCache) -> CheckReport:
-    return check(query_engine, cache, world.emails(), world.oracles())
+    return check(query_engine, cache, world.check_emails(), world.oracles())
 
 
 def describe(report: CheckReport, log: list[str]) -> str:
@@ -37,7 +37,11 @@ def test_full_size_org_syncs_and_checks_clean(ingest_engine: Engine, query_engin
     assert sum(r.added for r in reports) == 2000
     cache = PrincipalCache()
     report = run_check(world, query_engine, cache)
-    assert (report.people, report.documents, report.pairs) == (50, 2000, 100_000)
+    assert (report.people, report.documents, report.pairs) == (
+        54,
+        2000,
+        108_000,
+    )  # 50 people + 4 outsiders
     assert report.ok, describe(report, [])
 
     rng = random.Random(7)

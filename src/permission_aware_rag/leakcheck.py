@@ -61,11 +61,10 @@ class CheckReport:
 Table = Literal["documents", "chunks"]
 TABLES: tuple[Table, ...] = ("documents", "chunks")
 
-_DOCS_SQL = text("SELECT source, external_id FROM parag.documents")
-_CHUNKS_SQL = text(
-    "SELECT DISTINCT d.source, d.external_id FROM parag.chunks c "
-    "JOIN parag.documents d ON d.id = c.document_id"
-)
+_DOCS_SQL = text("SELECT id, source, external_id FROM parag.documents")
+# Chunks ON THEIR OWN, never joined to documents: the join would apply the documents policy too and
+# hide exactly the case to catch, a chunk readable while its document is not.
+_CHUNKS_SQL = text("SELECT DISTINCT document_id FROM parag.chunks")
 
 
 def check(
@@ -84,10 +83,14 @@ def check(
         with query_engine.connect() as conn:
             principals = cache.get(conn, email)
         with scoped(query_engine, principals) as conn:
-            seen: dict[Table, set[tuple[str, str]]] = {
-                "documents": {(r.source, r.external_id) for r in conn.execute(_DOCS_SQL)},
-                "chunks": {(r.source, r.external_id) for r in conn.execute(_CHUNKS_SQL)},
-            }
+            docs = {r.id: (r.source, r.external_id) for r in conn.execute(_DOCS_SQL)}
+            chunk_doc_ids = set(conn.execute(_CHUNKS_SQL).scalars())
+        # A chunk whose document this person cannot see is reported under its document id: the
+        # query role cannot read that document row to name it.
+        seen: dict[Table, set[tuple[str, str]]] = {
+            "documents": set(docs.values()),
+            "chunks": {docs.get(i, ("?", f"document {i}")) for i in chunk_doc_ids},
+        }
         allowed = {
             (src, d)
             for src, d in universe
@@ -96,7 +99,8 @@ def check(
         for table in TABLES:
             visible = seen[table]
             for src, d in sorted(visible - allowed):
-                access = oracles[src].can_read(email, d) if src in oracles else Access.NONE
+                oracle = oracles.get(src)
+                access = oracle.can_read(email, d) if oracle is not None else Access.NONE
                 leaks.append(Violation("leak", email, src, d, access, table))
             for src, d in sorted(allowed - visible):
                 if table == "chunks" and (src, d) not in seen["documents"]:

@@ -93,3 +93,16 @@ report (`unresolved_users`).
 
 The leak check fails on any **leak** (returned, not allowed) and on any **over-denial** (allowed,
 not returned): see `src/permission_aware_rag/leakcheck.py`.
+
+## Fidelity notes (to check against the real sources)
+
+Each of these is modelled conservatively (it can only cause over-denial, never a leak) and is
+checked in the real-source phase:
+
+- **Drive:** limited-access folders are modelled in My Drive; confirm that
+  `inheritedPermissionsDisabled` behaves the same there as in shared drives (phase 6). Deleted
+  permissions (`permission.deleted`), `view=published` and trashed files are not modelled; the real
+  connector must skip them.
+- **Confluence:** archived and trashed pages and deactivated accounts are not modelled (phase 7).
+- **GitHub:** base permissions above `read`, internal repos and pending invitations are not
+  modelled; whether a removed org member keeps a direct collaborator grant is confirmed in phase 5.

@@ -37,16 +37,22 @@ the principals set for its transaction**, and sees nothing when none are set.
 6. **A chunk's ACL is always its document's ACL.** Triggers copy the document ACL onto every chunk
    on insert and update, and push a document ACL change (a revocation) to all its chunks in the
    same transaction. A writer cannot give a chunk a wider ACL than its document.
-7. **Sync is atomic and confined.** A full sync of a source runs in one transaction: a failure
-   halfway (the source goes away, a connector hands over a malformed principal) leaves the previous
-   state, so a half-applied change cannot open anything. A connector may only write members into
-   its own groups (`group:<source>:…`); anything else aborts the sync. Source user ids count only
-   through a **verified** identity link.
+7. **Sync is atomic, serialised and confined.** A full sync of a source runs in one transaction: a
+   failure halfway leaves the previous state, so a half-applied change cannot open anything. Two
+   syncs of the same source never interleave (a per-source advisory lock), so a slow sync cannot
+   commit a grant a later one already saw revoked. A connector may put only `user:`, `domain:` and
+   its **own** `group:<source>:…` and `public:<source>` on ACLs, and write members only into its
+   own groups; anything else aborts the sync. A malformed principal from a source is dropped and
+   counted (it grants nothing, and it does not block the rest of the sync). Source user ids count
+   only through a **verified** identity link. Each full pass compares the stored ACL itself, not
+   only its digest, so it repairs an ACL edited out of band.
 8. **The leak test** (`tests/test_leak_property.py`, CI job `leak`): random sequences of native
-   permission changes in three fake sources, each step resynced, and for every person the rows
-   row-level security returns are compared with an oracle that reads the fake source's native
-   permissions directly. No leaks and no over-denials over 10,000 sequences. Rules and fixtures:
-   [permission-model.md](permission-model.md).
+   permission changes in three fake sources, each step resynced, and for every person (the org
+   plus outsiders with no accounts, including a look-alike domain) the rows row-level security
+   returns are compared with an oracle that reads the fake source's native permissions directly.
+   Documents and chunks are checked separately, chunks without a join, so a chunk readable while
+   its document is not is caught. No leaks and no over-denials over 10,000 sequences. Rules and
+   fixtures: [permission-model.md](permission-model.md).
 9. **No definer-rights views** in `parag` (a test fails if one appears).
 10. **Principal ids are validated** before they reach the setting: no control characters, so no
    newline can split one principal into two, and no leading or trailing
@@ -73,7 +79,9 @@ the principals set for its transaction**, and sees nothing when none are set.
 - **Copied content.** If a user who may read a document pastes it somewhere else, the copy has the
   permissions of where it was pasted. Out of scope.
 - **Changes between syncs.** parag is as fresh as its last sync. A revoked share, an expired
-  Drive permission or a removed group member stays visible until the next sync picks it up.
+  Drive permission or a removed group member stays visible until the next sync picks it up. Drive
+  expiry is known in advance, so phase 4 stores the earliest expiry per document and stops
+  returning it at that moment, instead of waiting for a sync.
   Phase 4 adds change feeds, measures revocation latency per source and fails closed when a source
   is past its staleness limit. Until then, run syncs often.
 - **Flattened ACLs follow group changes only through a sync.** Confluence pages under a view
@@ -82,3 +90,8 @@ the principals set for its transaction**, and sees nothing when none are set.
   the fake sources' models of Drive, Confluence and GitHub. Where a model is wrong about the real
   source, both can agree and still be wrong. Real-source runs (phases 5–7) check the models; rules
   the fakes do not model grant nothing.
+- **An empty listing deletes a source's documents.** If a source wrongly returns nothing, the full
+  sync removes everything from it. That is safe (it denies) but disruptive; phase 4 adds a
+  mass-delete threshold.
+- **A source that is no longer synced keeps its rows** (documents, links, memberships) until it is
+  removed by hand. Phase 4's staleness limit hides them once the source is past its limit.

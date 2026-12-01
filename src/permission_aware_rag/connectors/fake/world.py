@@ -35,6 +35,14 @@ FIRST_NAMES = (
     "rahul", "sana", "tomas", "ursula", "valentina", "wei", "yusuf", "zofia",
 )  # fmt: skip
 MIN_PEOPLE = len(DEPARTMENTS) + 1
+# People outside the org, checked too: nobody may see more than the public documents. They include
+# a look-alike domain and a kestrel.example address that has no account in any source.
+OUTSIDERS = (
+    "stranger@elsewhere.example",
+    "alice@notkestrel.example",
+    "eve@kestrel.example.evil.example",
+    "newhire@kestrel.example",
+)
 MIN_DOCUMENTS = 24
 
 
@@ -54,6 +62,10 @@ class World:
 
     def emails(self) -> list[str]:
         return [p.email for p in self.people]
+
+    def check_emails(self) -> list[str]:
+        """Everyone the leak check runs as: the org, plus outsiders with no accounts."""
+        return [*self.emails(), *OUTSIDERS]
 
     def connectors(self, *, include_link_shares: bool = False) -> list[Connector]:
         return [

@@ -114,7 +114,7 @@ def test_demo_synth_check_is_clean() -> None:
         app, ["demo", "synth", "--people", "10", "--documents", "80", "--reset", "--check"]
     )
     assert result.exit_code == 0, result.output
-    assert "Checked 10 people x 80 documents = 800 pairs" in result.output
+    assert "Checked 14 people x 80 documents = 1,120 pairs" in result.output
     assert "0 leaks, 0 over-denials." in result.output
 
 

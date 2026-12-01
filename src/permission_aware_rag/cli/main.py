@@ -153,7 +153,7 @@ def demo_synth(
     )
     started = time.monotonic()
     try:
-        report = leak_check(query, PrincipalCache(), world.emails(), world.oracles())
+        report = leak_check(query, PrincipalCache(), world.check_emails(), world.oracles())
     except UnsafeQueryRole as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from None
