@@ -1,6 +1,6 @@
-# Threat model (phase 1 draft)
+# Threat model (phase 2 draft)
 
-This grows with the project. Phase 1 covers the database layer only.
+This grows with the project. Phases 1–2 cover the database layer, the sync and the fake sources.
 
 ## The invariant
 
@@ -37,8 +37,18 @@ the principals set for its transaction**, and sees nothing when none are set.
 6. **A chunk's ACL is always its document's ACL.** Triggers copy the document ACL onto every chunk
    on insert and update, and push a document ACL change (a revocation) to all its chunks in the
    same transaction. A writer cannot give a chunk a wider ACL than its document.
-7. **No definer-rights views** in `parag` (a test fails if one appears).
-8. **Principal ids are validated** before they reach the setting: no control characters, so no
+7. **Sync is atomic and confined.** A full sync of a source runs in one transaction: a failure
+   halfway (the source goes away, a connector hands over a malformed principal) leaves the previous
+   state, so a half-applied change cannot open anything. A connector may only write members into
+   its own groups (`group:<source>:…`); anything else aborts the sync. Source user ids count only
+   through a **verified** identity link.
+8. **The leak test** (`tests/test_leak_property.py`, CI job `leak`): random sequences of native
+   permission changes in three fake sources, each step resynced, and for every person the rows
+   row-level security returns are compared with an oracle that reads the fake source's native
+   permissions directly. No leaks and no over-denials over 10,000 sequences. Rules and fixtures:
+   [permission-model.md](permission-model.md).
+9. **No definer-rights views** in `parag` (a test fails if one appears).
+10. **Principal ids are validated** before they reach the setting: no control characters, so no
    newline can split one principal into two, and no leading or trailing
    whitespace, so two principals cannot differ only by a space. The database repeats the
    control-character rule as CHECK constraints on `memberships` and on document ACLs.
@@ -62,3 +72,13 @@ the principals set for its transaction**, and sees nothing when none are set.
   totals; timing is measured in the benchmarks.
 - **Copied content.** If a user who may read a document pastes it somewhere else, the copy has the
   permissions of where it was pasted. Out of scope.
+- **Changes between syncs.** parag is as fresh as its last sync. A revoked share, an expired
+  Drive permission or a removed group member stays visible until the next sync picks it up.
+  Phase 4 adds change feeds, measures revocation latency per source and fails closed when a source
+  is past its staleness limit. Until then, run syncs often.
+- **Flattened ACLs follow group changes only through a sync.** Confluence pages under a view
+  restriction list users, not groups; a group membership change reaches them on the next sync.
+- **The oracle is only as good as the fake.** The leak test proves that the mapping agrees with
+  the fake sources' models of Drive, Confluence and GitHub. Where a model is wrong about the real
+  source, both can agree and still be wrong. Real-source runs (phases 5–7) check the models; rules
+  the fakes do not model grant nothing.
