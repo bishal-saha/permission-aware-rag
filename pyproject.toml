@@ -83,5 +83,5 @@ explicit = true
 
 # The local extra is optional: type-check without it installed.
 [[tool.mypy.overrides]]
-module = ["sentence_transformers", "sentence_transformers.*"]
+module = ["sentence_transformers", "sentence_transformers.*", "torch", "torch.*"]
 ignore_missing_imports = true

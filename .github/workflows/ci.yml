@@ -75,6 +75,22 @@ jobs:
           uv run pytest tests/test_leak_property.py -q -o timeout=0
           --hypothesis-seed=${{ matrix.shard }}
 
+  model:
+    # A real embedding model (all-MiniLM-L6-v2, 384-d like the default granite model) through the
+    # optional `local` extra: torch from the PyTorch CPU index, the model from the Hugging Face Hub.
+    name: Embedding model
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PARAG_TEST_MODEL: sentence-transformers/all-MiniLM-L6-v2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv sync --locked --extra local
+      - run: uv run pytest -m model
+
   supply-chain:
     name: Secrets, vulnerabilities, SBOM
     runs-on: ubuntu-latest

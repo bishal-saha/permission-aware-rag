@@ -72,13 +72,18 @@ class SentenceTransformerEmbedder:
 
     def __init__(self, model: str) -> None:
         try:
+            import torch
             from sentence_transformers import SentenceTransformer
         except ImportError:
             raise EmbedderUnavailable(
                 f"model {model!r} needs the local extra: run `uv sync --extra local`, "
                 "or set PARAG_EMBEDDING_MODEL=hash for the offline test embedder"
             ) from None
-        self._model: Any = SentenceTransformer(model, device="cpu")
+        # float32: some models (granite r2) declare bfloat16, which on CPU loses enough precision
+        # to break normalisation (|v|² ≈ 1.004) and blur near-ties in ranking.
+        self._model: Any = SentenceTransformer(
+            model, device="cpu", model_kwargs={"dtype": torch.float32}
+        )
         self.name = model
         dim = self._model.get_sentence_embedding_dimension()
         self.dim = int(dim) if dim is not None else 0
