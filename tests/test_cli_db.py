@@ -15,6 +15,7 @@ def env(dsns: Dsns, clean_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PARAG_INGEST_DATABASE_URL", dsns.ingest)
     monkeypatch.setenv("PARAG_QUERY_DATABASE_URL", dsns.query)
     monkeypatch.setenv("COLUMNS", "200")  # keep Rich tables on one line per row
+    monkeypatch.setenv("PARAG_EMBEDDING_MODEL", "hash")  # offline: no model download in tests
 
 
 def seed() -> None:
@@ -114,7 +115,8 @@ def test_demo_synth_check_is_clean() -> None:
         app, ["demo", "synth", "--people", "10", "--documents", "80", "--reset", "--check"]
     )
     assert result.exit_code == 0, result.output
-    assert "Checked 14 people x 80 documents = 1,120 pairs" in result.output
+    assert "Embedded" in result.output and "with hash-v1" in result.output
+    assert "Checked 14 people x 80 documents = 1,120 pairs, 6 searches each" in result.output
     assert "0 leaks, 0 over-denials." in result.output
 
 
@@ -142,3 +144,28 @@ def test_ingest_embed(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "Embedded 5 chunks with hash-v1" in result.output
     again = runner.invoke(app, ["ingest", "embed"])
     assert "Embedded 0 chunks" in again.output
+
+
+@pytest.mark.usefixtures("env")
+def test_ask_cites_only_what_the_user_may_read() -> None:
+    seed()
+    assert runner.invoke(app, ["ingest", "embed"]).exit_code == 0
+    dave = runner.invoke(app, ["ask", "Who approves refunds over 500?",
+                               "--as", "dave@contractor.example"])  # fmt: skip
+    assert dave.exit_code == 0, dave.output
+    assert "Refund playbook" in dave.output
+    assert "1 cited chunks, exact path; fewer than 5 chunks found." in dave.output
+    alice = runner.invoke(app, ["ask", "Who approves refunds over 500?",
+                                "--as", "alice@kestrel.example"])  # fmt: skip
+    assert alice.exit_code == 0, alice.output
+    assert "Refund playbook" not in alice.output
+
+
+@pytest.mark.usefixtures("env")
+def test_ask_refuses_a_different_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    seed()
+    assert runner.invoke(app, ["ingest", "embed"]).exit_code == 0
+    monkeypatch.setenv("PARAG_EMBEDDING_MODEL", "some/other-model")
+    result = runner.invoke(app, ["ask", "refunds", "--as", "dave@contractor.example"])
+    assert result.exit_code in (1, 2)  # 2 without the local extra, 1 with it (model mismatch)
+    assert "Refund playbook" not in result.output

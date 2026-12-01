@@ -105,3 +105,17 @@ def test_mutations_keep_the_world_usable() -> None:
         w.mutate(rng)
         fingerprint(w)  # the oracles still answer
         acls(w)  # the connectors still map
+
+
+def test_content_follows_where_a_document_lives() -> None:
+    from permission_aware_rag.connectors.fake.world import TOPICS
+
+    w = kestrel_world(7)
+    finance = {s.split("{")[0][:25] for _, s in TOPICS["finance"]}
+    folder = next(f for f in w.drive.folders() if w.drive.items[f].name == "Finance")
+    in_finance = [i for i in w.drive.files() if w.drive.items[i].parent == folder]
+    assert in_finance
+    for file_id in in_finance:
+        assert any(start in w.drive.items[file_id].content for start in finance)
+    fin_pages = [p for p in w.confluence.pages.values() if p.space == "FIN"]
+    assert all(any(start in p.content for start in finance) for p in fin_pages)

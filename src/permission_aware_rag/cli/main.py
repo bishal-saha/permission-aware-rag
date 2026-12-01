@@ -27,6 +27,10 @@ app.add_typer(ingest_app, name="ingest")
 app.add_typer(demo_app, name="demo")
 console = Console()
 
+# Questions `demo synth --check` searches for every person, on both query paths.
+SYNTH_PROBES = ["Who approves refunds?", "What is the FY27 marketing budget?",
+                "How does checkout talk to payments?"]  # fmt: skip
+
 # The deliberately unfiltered query `peek` runs: no WHERE, no permission join. Only row-level
 # security decides what comes back.
 PEEK_SQL = text(
@@ -152,6 +156,7 @@ def demo_synth(
     check: Annotated[
         bool, typer.Option(help="Compare what each person can see with the fake sources.")
     ] = False,
+    embed: Annotated[bool, typer.Option(help="Embed the chunks after the sync.")] = True,
 ) -> None:
     """Sync the synthetic Kestrel org from three fake sources, and optionally run the leak check."""
     from permission_aware_rag.connectors.fake.world import kestrel_world, sync_world
@@ -186,6 +191,8 @@ def demo_synth(
                       str(r.unresolved_users))  # fmt: skip
     console.print(table)
     console.print(f"Synced in {time.monotonic() - started:.1f}s.")
+    if embed:
+        _embed(settings)
     if not check:
         return
 
@@ -194,21 +201,74 @@ def demo_synth(
     )
     started = time.monotonic()
     try:
-        report = leak_check(query, PrincipalCache(), world.check_emails(), world.oracles())
+        probes = []
+        if embed:  # search on both query paths too, for every person
+            from permission_aware_rag.ingest.embed import make_embedder
+
+            probes = make_embedder(settings.embedding_model).embed(SYNTH_PROBES)
+        report = leak_check(
+            query, PrincipalCache(), world.check_emails(), world.oracles(), probes=probes
+        )
     except UnsafeQueryRole as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from None
     finally:
         query.dispose()
+    searched = f", {len(probes) * 2} searches each" if probes else ""
     console.print(
         f"Checked {report.people} people x {report.documents:,} documents = "
-        f"{report.pairs:,} pairs in {time.monotonic() - started:.1f}s: "
+        f"{report.pairs:,} pairs{searched} in {time.monotonic() - started:.1f}s: "
         f"{len(report.leaks)} leaks, {len(report.over_denials)} over-denials."
     )
     for v in [*report.leaks, *report.over_denials][:20]:
         console.print(f"  [red]{escape(str(v))}[/red]")
     if not report.ok:
         raise typer.Exit(1)
+
+
+@app.command()
+def ask(
+    question: str,
+    as_user: Annotated[str, typer.Option("--as", help="Email of the user asking.")],
+    k: Annotated[int, typer.Option(help="How many chunks to return.", min=1, max=20)] = 5,
+) -> None:
+    """Search as a user: the k nearest chunks they may read, with citations."""
+    from permission_aware_rag.ingest.embed import (
+        EmbedderUnavailable,
+        ModelMismatch,
+        check_model,
+        make_embedder,
+    )
+    from permission_aware_rag.query.search import search
+
+    settings = Settings()
+    engine = make_query_engine(
+        _url(settings.query_database_url, "PARAG_QUERY_DATABASE_URL"), poolclass=NullPool
+    )
+    try:
+        embedder = make_embedder(settings.embedding_model)
+        with engine.connect() as conn:
+            check_model(conn, embedder)
+            held = expand(conn, as_user)
+        result = search(engine, held, embedder.embed([question])[0], k=k,
+                        exact_max=settings.exact_path_max_chunks)  # fmt: skip
+    except (InvalidPrincipal, EmbedderUnavailable) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(2) from None
+    except (UnsafeQueryRole, ModelMismatch) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from None
+    finally:
+        engine.dispose()
+    table = Table(title=f"{escape(question)} (asked as {escape(as_user)})")
+    for col in ("score", "source", "document", "chunk"):
+        table.add_column(col, justify="right" if col == "score" else "left")
+    for h in result.hits:
+        table.add_row(f"{1 - h.distance:.2f}", escape(h.source), escape(h.title),
+                      escape(h.text[:90] + ("…" if len(h.text) > 90 else "")))  # fmt: skip
+    console.print(table)
+    note = "" if result.complete else f"; fewer than {k} chunks found"
+    console.print(f"{len(result.hits)} cited chunks, {result.path} path{note}.")
 
 
 @app.command()

@@ -281,6 +281,106 @@ def _github(rng: random.Random, people: list[Person], files: int) -> FakeGitHub:
     return gh
 
 
+# Readable content, so a semantic search over the synthetic org finds something sensible. Each
+# document gets a topic from where it lives (its Drive folder, Confluence space or repo), a title
+# and 3-5 sentences on that topic. Content uses its own random stream: it never changes permissions.
+TOPICS: dict[str, list[tuple[str, str]]] = {
+    "finance": [
+        ("Marketing budget", "The FY27 marketing budget is {n}.{d}M, down {p}% on FY26."),
+        ("Expense policy", "Expense claims over {n}00 need a director's sign-off."),
+        ("Quarter close", "Quarter close runs on the third working day after quarter end."),
+        ("Travel policy", "The travel policy caps hotel spend at {n}0 per night."),
+        ("Payroll calendar", "Payroll runs on the 25th of each month."),
+        (
+            "Supplier payments",
+            "Suppliers are paid on 30-day terms unless the contract says otherwise.",
+        ),
+    ],
+    "engineering": [
+        ("Checkout architecture", "Checkout talks to payments through the order queue."),
+        ("Release schedule", "Deploys go out on Tuesdays and Thursdays after the {n}:00 stand-up."),
+        ("On-call rotation", "The on-call rotation changes every Monday at 09:00."),
+        ("Backup tests", "Postgres backups are restored and tested every week."),
+        ("Feature flags", "Feature flags live in the config service and expire after {n} weeks."),
+        ("Incident review", "Every incident gets a blameless review within {n} days."),
+    ],
+    "support": [
+        ("Refund playbook", "Refunds over {n}00 need a team lead's approval."),
+        ("Response targets", "The first-response target is {n} hours on weekdays."),
+        (
+            "Outage escalation",
+            "Escalate outages to the incident channel and page the on-call engineer.",
+        ),
+        ("Warranty claims", "Warranty claims need the order number and a photo of the fault."),
+        ("Chargebacks", "Chargebacks go to finance within two working days."),
+        ("Returns", "Returns are accepted within {n}0 days of delivery."),
+    ],
+    "leadership": [
+        ("Board calendar", "The board meets on the first Thursday of each quarter."),
+        ("FY27 priorities", "The FY27 priority is opening {n} new stores in the north."),
+        ("Acquisition shortlist", "The acquisition shortlist has {n} outdoor brands on it."),
+        ("Pricing decisions", "Price changes above {p}% need the CEO's approval."),
+        ("Hiring plan", "The hiring plan adds {n} roles in engineering this year."),
+    ],
+    "people-ops": [
+        ("Holiday requests", "Holiday requests go to your manager two weeks ahead."),
+        ("Parental leave", "Parental leave is {n} weeks at full pay."),
+        ("Performance reviews", "Performance reviews run every spring and autumn."),
+        ("New starters", "New starters get a laptop and a buddy on day one."),
+        ("Pension", "The company matches pension contributions up to {p}%."),
+        ("Salary bands", "Salary bands are reviewed every January."),
+    ],
+    "company": [
+        ("Staff handbook", "The staff handbook covers conduct, leave and security."),
+        ("Office guide", "The office opens at 08:00; visitors sign in at reception."),
+        ("Brand voice", "Write the way our customers talk: plain, warm and outdoorsy."),
+        ("Security basics", "Lock your screen, use the password manager and report phishing."),
+        ("Press kit", "The press kit has logos, store photos and the founding story."),
+    ],
+}
+_SPACE_TOPIC = {key: dept for dept, key in SPACE_KEYS.items()} | {"KB": "company"}
+
+
+def _text(rng: random.Random, topic: str) -> tuple[str, str]:
+    options = TOPICS[topic]
+    title, first = rng.choice(options)
+    others = rng.sample(options, k=min(len(options), rng.randrange(2, 5)))
+    sentences = [first, *(s for _, s in others if s != first)]
+    fill = {"n": rng.randrange(2, 10), "d": rng.randrange(0, 10), "p": rng.randrange(2, 15)}
+    return title, " ".join(s.format(**fill) for s in sentences)
+
+
+def _drive_topic(d: FakeDrive, item_id: str) -> str:
+    node = d.items[item_id].parent
+    while node is not None:
+        name = d.items[node].name
+        if name == "Board":
+            return "leadership"
+        if name.lower() in DEPARTMENTS and d.items[node].parent is None:
+            return name.lower()
+        node = d.items[node].parent
+    return "company"
+
+
+def _write_content(world: World, seed: int) -> None:
+    rng = random.Random(f"content-{seed}")
+    for file_id in world.drive.files():
+        item = world.drive.items[file_id]
+        title, body = _text(rng, _drive_topic(world.drive, file_id))
+        if item.name.startswith("Doc "):
+            item.name = f"{title} ({item.name.removeprefix('Doc ')})"
+        item.content = f"{item.name}. {body}"
+    for page in world.confluence.pages.values():
+        title, body = _text(rng, _SPACE_TOPIC.get(page.space, "company"))
+        if page.title.startswith("Page "):
+            page.title = f"{title} ({page.title.removeprefix('Page ')})"
+        page.content = f"{page.title}. {body}"
+    for repo in world.github.repos.values():
+        for path in repo.files:
+            _, body = _text(rng, "engineering")
+            repo.files[path] = f"# {repo.name} {path}\n\n{body}"
+
+
 def kestrel_world(seed: int, *, people: int = 50, documents: int = 2000) -> World:
     if people < MIN_PEOPLE:
         raise ValueError(f"need at least {MIN_PEOPLE} people (one per department + a contractor)")
@@ -291,9 +391,11 @@ def kestrel_world(seed: int, *, people: int = 50, documents: int = 2000) -> Worl
     drive_files = round(documents * 0.5)
     pages = round(documents * 0.3)
     gh_files = documents - drive_files - pages
-    return World(
+    world = World(
         folks,
         _drive(rng, folks, drive_files),
         _confluence(rng, folks, pages),
         _github(rng, folks, gh_files),
     )
+    _write_content(world, seed)
+    return world
