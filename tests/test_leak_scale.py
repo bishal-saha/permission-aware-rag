@@ -5,6 +5,7 @@ Also proves the check can fail: a connector with a planted mapping bug must prod
 
 import random
 import time
+from collections.abc import Iterable, Sequence
 
 import pytest
 from sqlalchemy import Engine
@@ -15,14 +16,20 @@ from permission_aware_rag.connectors.fake.drive import DriveConnector
 from permission_aware_rag.connectors.fake.github import GitHubConnector
 from permission_aware_rag.connectors.fake.world import World, kestrel_world, sync_world
 from permission_aware_rag.identity.cache import PrincipalCache
+from permission_aware_rag.ingest.embed import HashEmbedder, embed_pending
 from permission_aware_rag.leakcheck import CheckReport, check
+from permission_aware_rag.query.search import Path, SearchResult, search
 from permission_aware_rag.sync.full import full_sync
 
 pytestmark = pytest.mark.usefixtures("clean_db")
 
 
+EMBEDDER = HashEmbedder()
+PROBES = EMBEDDER.embed(["budget forecast", "refund approval", "architecture decision"])
+
+
 def run_check(world: World, query_engine: Engine, cache: PrincipalCache) -> CheckReport:
-    return check(query_engine, cache, world.check_emails(), world.oracles())
+    return check(query_engine, cache, world.check_emails(), world.oracles(), probes=PROBES)
 
 
 def describe(report: CheckReport, log: list[str]) -> str:
@@ -34,6 +41,7 @@ def test_full_size_org_syncs_and_checks_clean(ingest_engine: Engine, query_engin
     started = time.monotonic()
     with ingest_engine.begin() as conn:
         reports = sync_world(conn, world)
+    embed_pending(ingest_engine, EMBEDDER)
     assert sum(r.added for r in reports) == 2000
     cache = PrincipalCache()
     report = run_check(world, query_engine, cache)
@@ -50,6 +58,7 @@ def test_full_size_org_syncs_and_checks_clean(ingest_engine: Engine, query_engin
         log.append(world.mutate(rng))
         with ingest_engine.begin() as conn:
             sync_world(conn, world)
+        embed_pending(ingest_engine, EMBEDDER)
         report = run_check(world, query_engine, cache)
         assert report.ok, describe(report, log)
     print(f"\nfull-size org: sync + 26 checks in {time.monotonic() - started:.1f}s")
@@ -96,3 +105,23 @@ def test_a_planted_mapping_bug_is_caught(
     assert report.leaks, "the planted bug went unnoticed"
     assert {v.access for v in report.leaks} == {expected_access}
     assert all(v.source == connector.source for v in report.leaks)
+
+
+def test_a_search_that_skips_row_level_security_is_caught(
+    ingest_engine: Engine, query_engine: Engine
+) -> None:
+    """Planted bug: the search reads through the INGEST engine, whose policy shows everything."""
+    world = kestrel_world(7, people=12, documents=200)
+    with ingest_engine.begin() as conn:
+        sync_world(conn, world)
+    embed_pending(ingest_engine, EMBEDDER)
+
+    def wrong_engine(
+        engine: Engine, principals: Iterable[str], vector: Sequence[float], *, k: int, path: Path
+    ) -> SearchResult:
+        return search(ingest_engine, principals, vector, k=k, path=path)
+
+    report = check(query_engine, PrincipalCache(), world.check_emails(), world.oracles(),
+                   probes=PROBES, searcher=wrong_engine)  # fmt: skip
+    assert report.leaks
+    assert {v.table for v in report.leaks} == {"search"}

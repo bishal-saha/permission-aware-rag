@@ -16,6 +16,6 @@ test:
 test-unit:
 	uv run pytest -m "not db"
 
-# 10,000 random leak-test sequences in 4 parallel shards (logs in .leak-logs/).
+# 10,000 random leak-test sequences in parallel shards, one per core up to 8 (logs in .leak-logs/).
 leak-test:
-	tools/leak-test 10000 4
+	tools/leak-test 10000

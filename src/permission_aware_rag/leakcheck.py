@@ -12,7 +12,7 @@ cases (unlisted link shares, unverified identities), and anything else is a mapp
 make the product useless even if it is safe.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -21,6 +21,10 @@ from sqlalchemy import Engine, text
 from permission_aware_rag.connectors.fake.access import Access, must_return
 from permission_aware_rag.db import scoped
 from permission_aware_rag.identity.cache import PrincipalCache
+from permission_aware_rag.query.search import Path, SearchResult, search
+
+PATHS: tuple[Path, ...] = ("exact", "hnsw")
+PROBE_K = 5
 
 
 class Oracle(Protocol):
@@ -58,8 +62,21 @@ class CheckReport:
         return not self.leaks and not self.over_denials
 
 
-Table = Literal["documents", "chunks"]
+Table = Literal["documents", "chunks", "search"]
 TABLES: tuple[Table, ...] = ("documents", "chunks")
+
+
+class Searcher(Protocol):
+    def __call__(
+        self,
+        engine: Engine,
+        principals: Iterable[str],
+        vector: Sequence[float],
+        *,
+        k: int,
+        path: Path,
+    ) -> SearchResult: ...
+
 
 _DOCS_SQL = text("SELECT id, source, external_id FROM parag.documents")
 # Chunks ON THEIR OWN, never joined to documents: the join would apply the documents policy too and
@@ -74,7 +91,11 @@ def check(
     oracles: Mapping[str, Oracle],
     *,
     include_link_shares: bool = False,
+    probes: Sequence[Sequence[float]] = (),
+    searcher: Searcher = search,
 ) -> CheckReport:
+    """`probes`: query vectors; each is searched on BOTH paths for every person, and every hit
+    must be a document that person may open (reported with table="search")."""
     universe = sorted((src, d) for src, o in oracles.items() for d in o.document_ids())
     people = sorted(people)
     leaks: list[Violation] = []
@@ -96,6 +117,16 @@ def check(
             for src, d in universe
             if must_return(oracles[src].can_read(email, d), include_link_shares=include_link_shares)
         }
+        for vector in probes:
+            for path in PATHS:
+                result = searcher(query_engine, principals, vector, k=PROBE_K, path=path)
+                for hit in result.hits:
+                    if (hit.source, hit.external_id) not in allowed:
+                        oracle = oracles.get(hit.source)
+                        access = oracle.can_read(email, hit.external_id) if oracle else Access.NONE
+                        leaks.append(
+                            Violation("leak", email, hit.source, hit.external_id, access, "search")
+                        )
         for table in TABLES:
             visible = seen[table]
             for src, d in sorted(visible - allowed):

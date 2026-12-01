@@ -52,18 +52,19 @@ jobs:
 
   leak:
     # The phase-2 done criterion: 10,000 random sequences of native permission changes, each step
-    # resynced and checked for every person against the fake sources' oracles. Eight shards of
-    # 1,250, each with its own Hypothesis seed (the db job above runs 200 on every image).
-    name: Leak test (shard ${{ matrix.shard }}/8)
+    # resynced, embedded, checked and searched (both query paths) for every person against the fake
+    # sources' oracles. Sixteen shards of 625, each with its own Hypothesis seed (the db job above
+    # runs 100 on every image).
+    name: Leak test (shard ${{ matrix.shard }}/16)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     env:
       PARAG_TEST_IMAGE: pgvector/pgvector:0.8.7-pg18
-      PARAG_LEAK_EXAMPLES: "1250"
+      PARAG_LEAK_EXAMPLES: "625"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

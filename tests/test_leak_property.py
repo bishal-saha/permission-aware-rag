@@ -4,12 +4,13 @@ Each example is a random sequence: build a small synthetic org from a drawn seed
 NATIVE permission changes (a Drive folder re-shared, a Confluence restriction added, a GitHub team
 re-parented, an email unverified, the clock moved past an expiry …), resyncing after each one. After
 every step, for every person, what row-level security returns must equal what the fake sources'
-oracles allow: no leaks, no over-denials.
+oracles allow: no leaks, no over-denials. Chunks are embedded after each sync, and a question
+is searched on BOTH query paths (exact and HNSW) for every person: every hit must be allowed.
 
 The principal cache lives for the whole sequence, as it would in a query service, so a stale
 cached expansion after a membership change would show up as a leak.
 
-Size: PARAG_LEAK_EXAMPLES sequences (default 200). CI's `leak` job runs 10,000 in shards, each with
+Size: PARAG_LEAK_EXAMPLES sequences (default 100). CI's `leak` job runs 10,000 in shards, each with
 its own `--hypothesis-seed`. A failure prints the shrunk sequence and a reproduction blob.
 """
 
@@ -30,9 +31,16 @@ from sqlalchemy import Engine, text
 
 from permission_aware_rag.connectors.fake.world import World, kestrel_world, sync_world
 from permission_aware_rag.identity.cache import PrincipalCache
+from permission_aware_rag.ingest.embed import HashEmbedder, embed_pending
 from permission_aware_rag.leakcheck import check
 
-EXAMPLES = int(os.environ.get("PARAG_LEAK_EXAMPLES", "200"))
+EXAMPLES = int(os.environ.get("PARAG_LEAK_EXAMPLES", "100"))
+EMBEDDER = HashEmbedder()
+# Questions searched on both paths for every person: one per step, rotating, so the cost stays at
+# two searches per person per step.
+QUESTIONS = EMBEDDER.embed(
+    ["budget forecast and salaries", "refund approval policy", "architecture of checkout"]
+)
 STEPS = 8
 
 
@@ -52,6 +60,7 @@ class LeakMachine(RuleBasedStateMachine):
         assert self.world is not None
         with self.ingest.begin() as conn:
             sync_world(conn, self.world, include_link_shares=self.include_link_shares)
+        embed_pending(self.ingest, EMBEDDER)  # so the probes below really search
 
     @initialize(
         seed=st.integers(0, 2**32 - 1),
@@ -94,6 +103,7 @@ class LeakMachine(RuleBasedStateMachine):
             self.world.check_emails(),
             self.world.oracles(),
             include_link_shares=self.include_link_shares,
+            probes=[QUESTIONS[len(self.log) % len(QUESTIONS)]],
         )
         problems = [str(v) for v in [*report.leaks, *report.over_denials][:20]]
         assert report.ok, "\n".join(["steps:", *self.log, "violations:", *problems])
