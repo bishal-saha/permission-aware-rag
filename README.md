@@ -7,9 +7,12 @@ can only ever see chunks the asking user may open at the source.
 
 > **The invariant:** no query returns a chunk the user cannot open in the source system.
 
-**Status:** phase 1 of 9. The database layer works: schema, row-level security, role checks,
-identity graph and principal expansion. Connectors, ingest and the query API come next. Everything
-so far is proven on a local database with demo data; no real source is connected yet.
+**Status:** phase 2 of 9. The database layer works (schema, row-level security, role checks,
+identity graph, principal expansion), and so does the sync, with **three fake sources** that model
+Google Drive, Confluence and GitHub permissions, plus a property-based leak test against them.
+Ingest, embeddings and the query API come next. **No real source is connected yet:** everything is
+proven on fake sources only, and the fakes are models of the real rules
+([docs/permission-model.md](docs/permission-model.md)).
 
 ## How it works (so far)
 
@@ -68,11 +71,51 @@ $ uv run parag peek --as dave@contractor.example
 `uv run parag principals bob@kestrel.example` shows why Bob sees the architecture overview: he is
 in the GitHub team `kestrel/platform`, which is inside the Drive group `engineering`.
 
+## Proof: the leak test
+
+The fake sources keep permissions in each product's own terms: Drive folders, limited-access
+folders, link shares and expiry; Confluence space access and page restrictions; GitHub teams, base
+permission and outside collaborators. For each one, an **oracle** answers "can this person open
+this?" straight from those native rules, sharing no code with the connector that maps them to
+principals.
+
+`parag demo synth` builds the synthetic Kestrel Outfitters org (50 people, 2,000 documents across
+the three sources) and syncs it. `--check` then runs, for every person and four outsiders, the
+unfiltered query under row-level security, and compares the result with the oracles:
+
+```console
+$ uv run parag demo synth --reset --check
+                Synced the synthetic org (seed 7, 50 people)
+┏━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┓
+┃ source     ┃ documents ┃ memberships ┃ identity links ┃ unresolved users ┃
+┡━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━┩
+│ gdrive     │      1000 │          55 │             50 │                0 │
+│ confluence │       600 │          82 │             45 │              101 │
+│ github     │       400 │           0 │             25 │              175 │
+└────────────┴───────────┴─────────────┴────────────────┴──────────────────┘
+Synced in 4.0s.
+Checked 54 people x 2,000 documents = 108,000 pairs in 3.4s: 0 leaks, 0 over-denials.
+```
+
+A **leak** is a document returned that the source would not let the person open; an
+**over-denial** is one the source allows that is not returned. "Unresolved users" counts ACL and
+membership entries for accounts parag cannot tie to a verified email (a hidden Confluence email, an
+unverified GitHub email): they grant nothing, by design.
+
+The property-based test (`tests/test_leak_property.py`) goes further: random sequences of native
+permission changes, a resync after each, and the same check after every step. CI runs 10,000
+sequences on every push (`leak` job, 8 shards); locally:
+
+```console
+$ make leak-test    # 10,000 sequences in 4 parallel shards
+```
+
 ## Development
 
 ```console
 $ make check        # ruff, mypy --strict, all tests (starts Postgres in Docker via testcontainers)
 $ make test-unit    # only the tests that need no database
+$ make leak-test    # the 10,000-sequence leak test (about 25 minutes on four cores)
 ```
 
 Set `PARAG_TEST_DSN` to a superuser DSN to test against an existing server instead.
