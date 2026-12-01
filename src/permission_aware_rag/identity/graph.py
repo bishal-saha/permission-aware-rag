@@ -17,7 +17,11 @@ GROUP_KINDS = {PrincipalKind.GROUP, PrincipalKind.REPO_TEAM}
 
 
 def add_source(conn: Connection, name: str) -> None:
-    conn.execute(insert(sources).values(name=name).on_conflict_do_nothing())
+    # Look first: the statement-level trigger on `sources` bumps the membership version even for
+    # an INSERT that conflicts and writes nothing, which would empty every principal cache on
+    # every sync.
+    if conn.execute(select(sources.c.name).where(sources.c.name == name)).first() is None:
+        conn.execute(insert(sources).values(name=name).on_conflict_do_nothing())
 
 
 def add_membership(conn: Connection, member: Principal, group: Principal) -> None:

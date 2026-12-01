@@ -39,6 +39,7 @@ documents = Table(
     Column("url", Text),
     Column("acl_principals", ARRAY(Text), nullable=False),
     Column("acl_digest", Text),
+    Column("content_digest", Text),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("source", "external_id"),
 )
