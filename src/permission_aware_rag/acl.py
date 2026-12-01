@@ -9,6 +9,7 @@ state (nobody may read the document) and has its own digest.
 import hashlib
 from collections.abc import Iterable
 
+from permission_aware_rag.ingest import chunk as chunker
 from permission_aware_rag.principals import Principal
 
 
@@ -22,5 +23,8 @@ def acl_digest(principals: Iterable[str]) -> str:
     return "sha256:" + hashlib.sha256(joined.encode()).hexdigest()
 
 
-def content_digest(content: str) -> str:
-    return "sha256:" + hashlib.sha256(content.encode()).hexdigest()
+def content_digest(content: str, mime_type: str) -> str:
+    """Digest of what the chunks are made from: the content, its type, and the chunker version
+    (read at call time, so a version bump re-chunks every document on the next sync)."""
+    joined = "\n".join((chunker.CHUNKER_VERSION, mime_type, content))
+    return "sha256:" + hashlib.sha256(joined.encode()).hexdigest()

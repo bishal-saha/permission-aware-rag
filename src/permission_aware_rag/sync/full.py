@@ -39,6 +39,8 @@ from sqlalchemy import Connection, func, insert, select, text, update
 from permission_aware_rag.acl import acl_digest, content_digest
 from permission_aware_rag.connectors.base import Acl, Connector, ConnectorError, IdentityLink
 from permission_aware_rag.identity.graph import MEMBER_KINDS, add_source
+from permission_aware_rag.ingest.chunk import chunk
+from permission_aware_rag.ingest.parse import UnsupportedContent, parse
 from permission_aware_rag.principals import InvalidPrincipal, Principal, PrincipalKind, user
 from permission_aware_rag.store.tables import chunks, documents, identity_links, memberships
 
@@ -56,6 +58,7 @@ class SyncReport:
     links: int = 0
     unresolved_users: int = 0
     rejected_principals: int = 0
+    unparsed: int = 0  # documents stored without chunks: a content type parag cannot parse yet
 
 
 class _Counts(dict[str, int]):
@@ -230,7 +233,7 @@ def full_sync(conn: Connection, connector: Connector) -> SyncReport:
         acl = _resolve_acl(source, connector.fetch_acl(meta.external_id), emails, counts)
         a_digest = acl_digest(acl)
         content = connector.fetch_content(meta.external_id)
-        c_digest = content_digest(content)
+        c_digest = content_digest(content, meta.mime_type)
         row = stored.get(meta.external_id)
 
         if row is None:
@@ -247,7 +250,7 @@ def full_sync(conn: Connection, connector: Connector) -> SyncReport:
                 )
                 .returning(documents.c.id)
             ).scalar_one()
-            _write_chunks(conn, doc_id, content, acl)
+            _write_chunks(conn, doc_id, content, meta.mime_type, acl, counts)
             counts.bump("added")
             continue
 
@@ -272,7 +275,7 @@ def full_sync(conn: Connection, connector: Connector) -> SyncReport:
             )
         if content_changed:
             conn.execute(text("DELETE FROM parag.chunks WHERE document_id = :id"), {"id": row.id})
-            _write_chunks(conn, row.id, content, acl)
+            _write_chunks(conn, row.id, content, meta.mime_type, acl, counts)
         if not changed:
             counts.bump("unchanged")
 
@@ -287,9 +290,32 @@ def full_sync(conn: Connection, connector: Connector) -> SyncReport:
     return SyncReport(source=source, memberships=len(wanted), links=len(snapshot.links), **counts)
 
 
-def _write_chunks(conn: Connection, doc_id: int, content: str, acl: tuple[str, ...]) -> None:
-    """Phase 2: one chunk per document. Phase 3 replaces this with parse → chunk → embed."""
-    # acl_principals is overwritten by the trigger from the document; passed for clarity.
-    conn.execute(
-        insert(chunks).values(document_id=doc_id, ordinal=0, text=content, acl_principals=list(acl))
-    )
+def _write_chunks(
+    conn: Connection,
+    doc_id: int,
+    content: str,
+    mime_type: str,
+    acl: tuple[str, ...],
+    counts: _Counts,
+) -> None:
+    """Parse and chunk; embeddings are left NULL for the catch-up pass (`embed_pending`).
+
+    A chunk without an embedding is never returned by a search, so a document is searchable only
+    once embedded, but its permissions are right from the moment the sync commits.
+    """
+    try:
+        text_ = parse(content, mime_type)
+    except UnsupportedContent:
+        counts.bump("unparsed")
+        return
+    pieces = chunk(text_)
+    if pieces:
+        # acl_principals is overwritten by the trigger from the document; passed for clarity.
+        conn.execute(
+            insert(chunks),
+            [
+                {"document_id": doc_id, "ordinal": c.ordinal, "text": c.text,
+                 "acl_principals": list(acl)}
+                for c in pieces
+            ],
+        )  # fmt: skip

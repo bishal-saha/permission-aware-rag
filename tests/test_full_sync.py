@@ -330,3 +330,60 @@ def test_invalid_principal_from_a_connector_grants_nothing(
     connector.docs["a"].acl = Acl(frozenset({"user:Alice@Kestrel.example"}))
     assert sync(ingest_engine, connector).rejected_principals == 1
     assert visible(query_engine, [ALICE]) == {}
+
+
+def chunk_rows(ingest_engine: Engine, external_id: str) -> list[tuple[int, str, bool]]:
+    with ingest_engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT c.ordinal, c.text, c.embedding IS NULL AS pending FROM parag.chunks c "
+                "JOIN parag.documents d ON d.id = c.document_id WHERE d.external_id = :e "
+                "ORDER BY c.ordinal"
+            ),
+            {"e": external_id},
+        ).all()
+    return [tuple(r) for r in rows]  # type: ignore[misc]
+
+
+def test_long_document_is_chunked_and_waits_for_embedding(ingest_engine: Engine) -> None:
+    body = "\n\n".join(f"Section {i}. " + "Refunds need approval. " * 30 for i in range(8))
+    conn = ListConnector(docs={"long": Doc("Refunds", body, Acl(frozenset({ALICE})))})
+    sync(ingest_engine, conn)
+    rows = chunk_rows(ingest_engine, "long")
+    assert len(rows) > 3
+    assert [r[0] for r in rows] == list(range(len(rows)))
+    assert all(pending for _, _, pending in rows)
+
+
+def test_html_is_parsed_before_chunking(ingest_engine: Engine) -> None:
+    class Html(ListConnector):
+        def list_documents(self) -> Iterable[DocumentMeta]:
+            return [DocumentMeta("h", "Page", None, "text/html")]
+
+    conn = Html(docs={"h": Doc("Page", "<h1>Refunds</h1><script>x()</script><p>Ask a lead.</p>",
+                               Acl(frozenset({ALICE})))})  # fmt: skip
+    sync(ingest_engine, conn)
+    assert [r[1] for r in chunk_rows(ingest_engine, "h")] == ["Refunds\n\nAsk a lead."]
+
+
+def test_unparseable_document_is_stored_without_chunks(
+    ingest_engine: Engine, query_engine: Engine
+) -> None:
+    class Pdf(ListConnector):
+        def list_documents(self) -> Iterable[DocumentMeta]:
+            return [DocumentMeta("p", "Scan", None, "application/pdf")]
+
+    conn = Pdf(docs={"p": Doc("Scan", "%PDF-1.7", Acl(frozenset({ALICE})))})
+    assert sync(ingest_engine, conn).unparsed == 1
+    assert chunk_rows(ingest_engine, "p") == []
+
+
+def test_chunker_version_bump_rechunks_on_next_sync(
+    ingest_engine: Engine, connector: ListConnector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from permission_aware_rag.ingest import chunk
+
+    sync(ingest_engine, connector)
+    monkeypatch.setattr(chunk, "CHUNKER_VERSION", "c-next")
+    report = sync(ingest_engine, connector)
+    assert report.content_updated == 2

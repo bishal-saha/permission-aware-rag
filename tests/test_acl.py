@@ -37,3 +37,13 @@ def test_invalid_principal_is_rejected() -> None:
         acl_digest(["user:Alice@X.example"])  # not lower-cased
     with pytest.raises(InvalidPrincipal):
         normalise_acl(["user:a@x.example\ngroup:gdrive:all"])
+
+
+def test_content_digest_covers_type_and_chunker_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    from permission_aware_rag.acl import content_digest
+    from permission_aware_rag.ingest import chunk
+
+    base = content_digest("<p>x</p>", "text/html")
+    assert content_digest("<p>x</p>", "text/plain") != base
+    monkeypatch.setattr(chunk, "CHUNKER_VERSION", "c-test")
+    assert content_digest("<p>x</p>", "text/html") != base

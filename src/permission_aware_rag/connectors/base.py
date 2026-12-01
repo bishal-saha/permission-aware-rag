@@ -25,6 +25,7 @@ class DocumentMeta:
     external_id: str
     title: str
     url: str | None = None
+    mime_type: str = "text/plain"  # how fetch_content's text is to be parsed
 
 
 @dataclass(frozen=True, slots=True)
