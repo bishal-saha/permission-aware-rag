@@ -1,0 +1,106 @@
+"""The leak check: what row-level security returns, compared with what the source allows.
+
+For every person: expand their principals (through the same cache a query service would use), run
+the deliberately UNFILTERED query on documents and on chunks inside `scoped()`, and compare the
+result with each source's oracle, which decides from the source's native permissions alone.
+
+- a document returned that the source does not allow is a LEAK;
+- a document the source allows that is not returned is an OVER-DENIAL.
+
+The invariant is no leaks. Over-denials are reported too: parag denies on purpose in documented
+cases (unlisted link shares, unverified identities), and anything else is a mapping bug that would
+make the product useless even if it is safe.
+"""
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Literal, Protocol
+
+from sqlalchemy import Engine, text
+
+from permission_aware_rag.connectors.fake.access import Access, must_return
+from permission_aware_rag.db import scoped
+from permission_aware_rag.identity.cache import PrincipalCache
+
+
+class Oracle(Protocol):
+    def can_read(self, email: str, external_id: str) -> Access: ...
+
+    def document_ids(self) -> Iterable[str]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Violation:
+    kind: Literal["leak", "over-denial"]
+    email: str
+    source: str
+    external_id: str
+    access: Access
+    table: "Table"
+
+    def __str__(self) -> str:
+        return (
+            f"{self.kind}: {self.email} {self.source}/{self.external_id} "
+            f"(source says {self.access}, via {self.table})"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CheckReport:
+    people: int
+    documents: int
+    pairs: int
+    leaks: list[Violation] = field(default_factory=list)
+    over_denials: list[Violation] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.leaks and not self.over_denials
+
+
+Table = Literal["documents", "chunks"]
+TABLES: tuple[Table, ...] = ("documents", "chunks")
+
+_DOCS_SQL = text("SELECT source, external_id FROM parag.documents")
+_CHUNKS_SQL = text(
+    "SELECT DISTINCT d.source, d.external_id FROM parag.chunks c "
+    "JOIN parag.documents d ON d.id = c.document_id"
+)
+
+
+def check(
+    query_engine: Engine,
+    cache: PrincipalCache,
+    people: Iterable[str],
+    oracles: Mapping[str, Oracle],
+    *,
+    include_link_shares: bool = False,
+) -> CheckReport:
+    universe = sorted((src, d) for src, o in oracles.items() for d in o.document_ids())
+    people = sorted(people)
+    leaks: list[Violation] = []
+    over: list[Violation] = []
+    for email in people:
+        with query_engine.connect() as conn:
+            principals = cache.get(conn, email)
+        with scoped(query_engine, principals) as conn:
+            seen: dict[Table, set[tuple[str, str]]] = {
+                "documents": {(r.source, r.external_id) for r in conn.execute(_DOCS_SQL)},
+                "chunks": {(r.source, r.external_id) for r in conn.execute(_CHUNKS_SQL)},
+            }
+        allowed = {
+            (src, d)
+            for src, d in universe
+            if must_return(oracles[src].can_read(email, d), include_link_shares=include_link_shares)
+        }
+        for table in TABLES:
+            visible = seen[table]
+            for src, d in sorted(visible - allowed):
+                access = oracles[src].can_read(email, d) if src in oracles else Access.NONE
+                leaks.append(Violation("leak", email, src, d, access, table))
+            for src, d in sorted(allowed - visible):
+                if table == "chunks" and (src, d) not in seen["documents"]:
+                    continue  # already reported once, for documents
+                access = oracles[src].can_read(email, d)
+                over.append(Violation("over-denial", email, src, d, access, table))
+    return CheckReport(len(people), len(universe), len(people) * len(universe), leaks, over)
