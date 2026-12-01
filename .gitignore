@@ -21,3 +21,4 @@ htmlcov/
 .vscode/
 .DS_Store
 .leak-logs/
+bench/results/

@@ -43,11 +43,14 @@ select = ["E", "F", "I", "B", "UP", "S", "RUF"]
 
 [tool.mypy]
 strict = true
-files = ["src"]
+files = ["src", "bench"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["db: needs Postgres (Docker or PARAG_TEST_DSN)"]
+markers = [
+    "db: needs Postgres (Docker or PARAG_TEST_DSN)",
+    "model: needs the local extra and a model download (PARAG_TEST_MODEL)",
+]
 # A hang (a lock, a stuck container) must fail the run, not stall it.
 timeout = 120
 
@@ -56,6 +59,7 @@ dev = [
     "httpx>=0.29.0",
     "hypothesis>=6.170.27",
     "mypy>=2.4.1",
+    "numpy>=2.5.5",
     "pytest>=9.2.0",
     "pytest-timeout>=2.4.0",
     "ruff>=0.17.6",
