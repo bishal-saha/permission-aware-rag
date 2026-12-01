@@ -1,4 +1,4 @@
-.PHONY: check fmt test test-unit
+.PHONY: check fmt test test-unit leak-test
 
 check:
 	uv run ruff check .
@@ -15,3 +15,7 @@ test:
 
 test-unit:
 	uv run pytest -m "not db"
+
+# 10,000 random leak-test sequences in 4 parallel shards (logs in .leak-logs/).
+leak-test:
+	tools/leak-test 10000 4

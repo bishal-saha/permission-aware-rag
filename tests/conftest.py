@@ -50,7 +50,12 @@ def server_dsn() -> Iterator[str]:
     from testcontainers.community.postgres import PostgresContainer
 
     image = os.environ.get("PARAG_TEST_IMAGE", DEFAULT_IMAGE)
-    with PostgresContainer(image, driver="psycopg") as pg:
+    # A throwaway database: durability buys nothing here, and the leak test commits thousands of
+    # small syncs, so fsync would dominate its run time.
+    container = PostgresContainer(image, driver="psycopg").with_command(
+        "-c fsync=off -c synchronous_commit=off -c full_page_writes=off"
+    )
+    with container as pg:
         yield pg.get_connection_url()
 
 

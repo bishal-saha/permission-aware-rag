@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# leak-test: the phase-2 done criterion, 10,000 random sequences through sync and row-level
+# security, run as parallel shards (each starts its own Postgres container and uses its own
+# Hypothesis seed). CI runs the same total in eight shards.
+#
+#   tools/leak-test [total] [shards]      defaults: 10000 4
+set -euo pipefail
+
+total=${1:-10000}
+shards=${2:-4}
+per_shard=$(( total / shards ))
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+logs="$root/.leak-logs"
+mkdir -p "$logs"
+
+echo "leak-test: $total sequences in $shards shards of $per_shard"
+pids=()
+for shard in $(seq 1 "$shards"); do
+  PARAG_LEAK_EXAMPLES=$per_shard uv run --project "$root" pytest "$root/tests/test_leak_property.py" \
+    -q -p no:cacheprovider -o timeout=0 --hypothesis-seed="$shard" \
+    >"$logs/shard-$shard.log" 2>&1 &
+  pids+=("$!")
+done
+
+status=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || status=1
+done
+for shard in $(seq 1 "$shards"); do
+  echo "shard $shard (seed $shard): $(tail -n 1 "$logs/shard-$shard.log")"
+done
+exit "$status"
