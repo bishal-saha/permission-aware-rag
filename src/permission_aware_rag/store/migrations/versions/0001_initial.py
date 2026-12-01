@@ -38,7 +38,9 @@ CREATE TABLE parag.documents (
   external_id     text NOT NULL,
   title           text NOT NULL,
   url             text,
-  acl_principals  text[] NOT NULL CHECK (array_position(acl_principals, NULL) IS NULL),
+  acl_principals  text[] NOT NULL
+    CHECK (array_position(acl_principals, NULL) IS NULL)
+    CHECK (array_to_string(acl_principals, '') !~ '[[:cntrl:]]'),
   acl_digest      text,
   updated_at      timestamptz NOT NULL DEFAULT now(),
   UNIQUE (source, external_id)
@@ -56,9 +58,11 @@ CREATE TABLE parag.chunks (
 CREATE INDEX chunks_acl_principals_gin ON parag.chunks USING gin (acl_principals);
 CREATE INDEX documents_acl_principals_gin ON parag.documents USING gin (acl_principals);
 
+-- The CHECKs mirror principals.py loosely (kind prefix, no control characters), so a row written
+-- with raw SQL cannot smuggle a newline or a non-group "group" into everyone's expansion.
 CREATE TABLE parag.memberships (
-  member    text NOT NULL,
-  group_id  text NOT NULL,
+  member    text NOT NULL CHECK (member ~ '^(user|group|domain|repo-team):[^[:cntrl:]]+$'),
+  group_id  text NOT NULL CHECK (group_id ~ '^(group|repo-team):[^[:cntrl:]]+$'),
   PRIMARY KEY (member, group_id)
 );
 CREATE INDEX memberships_group_id ON parag.memberships (group_id);
@@ -93,18 +97,46 @@ CREATE TRIGGER sources_bump AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE
 
 -- The caller's principals, set per transaction by the query service with
 --   set_config('parag.principals', '<p1>\n<p2>…', true)
--- Unset, empty or blank means NO principals, so no rows. It never raises: an error is something
+-- Unset or empty means NO principals, so no rows. It never raises: an error is something
 -- application code might catch and work around; an empty array is just "nothing to see".
+-- No trimming: principals never start or end with whitespace, and trimming here would let
+-- "group:x:eng " match "group:x:eng".
 CREATE FUNCTION parag.current_principals() RETURNS text[]
 LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog AS $$
   SELECT coalesce(
     array_remove(
-      string_to_array(nullif(btrim(current_setting('parag.principals', true)), ''), E'\n'),
+      string_to_array(nullif(current_setting('parag.principals', true), ''), E'\n'),
       ''
     ),
     '{}'::text[]
   )
 $$;
+
+-- A chunk's ACL is ALWAYS its document's ACL (v1 has no per-paragraph permissions). The copy on
+-- chunks exists so the vector search can filter without a join; these triggers keep it exact,
+-- in the same transaction: whatever a writer puts in chunks.acl_principals is replaced, and a
+-- document ACL change (a revocation) reaches every chunk before the transaction commits.
+CREATE FUNCTION parag.chunk_acl_from_document() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  SELECT d.acl_principals INTO STRICT NEW.acl_principals
+    FROM parag.documents d WHERE d.id = NEW.document_id;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER chunks_acl_from_document BEFORE INSERT OR UPDATE ON parag.chunks
+  FOR EACH ROW EXECUTE FUNCTION parag.chunk_acl_from_document();
+
+CREATE FUNCTION parag.document_acl_to_chunks() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  UPDATE parag.chunks SET acl_principals = NEW.acl_principals WHERE document_id = NEW.id;
+  RETURN NULL;
+END
+$$;
+CREATE TRIGGER documents_acl_to_chunks AFTER UPDATE OF acl_principals ON parag.documents
+  FOR EACH ROW WHEN (OLD.acl_principals IS DISTINCT FROM NEW.acl_principals)
+  EXECUTE FUNCTION parag.document_acl_to_chunks();
 
 -- Row-level security. FORCE makes it apply to the table owner too; superusers and BYPASSRLS
 -- roles still skip it, which `parag db doctor` checks for on the query connection.
@@ -134,6 +166,8 @@ DOWNGRADE = r"""
 DROP TABLE parag.chunks, parag.documents, parag.identity_links, parag.memberships,
   parag.identity_state, parag.sources;
 DROP FUNCTION parag.current_principals();
+DROP FUNCTION parag.chunk_acl_from_document();
+DROP FUNCTION parag.document_acl_to_chunks();
 DROP FUNCTION parag.bump_membership_version();
 -- Roles are cluster-wide and may serve other databases, so they are left in place.
 REVOKE USAGE ON SCHEMA parag FROM parag_query, parag_ingest;

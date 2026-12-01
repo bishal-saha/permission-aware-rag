@@ -70,6 +70,8 @@ def _validate(kind: PrincipalKind, value: str) -> None:
         raise InvalidPrincipal(f"{kind} principal longer than {MAX_LENGTH} characters")
     if _has_control_chars(value):
         raise InvalidPrincipal(f"control character in {kind} principal")
+    if value != value.strip():
+        raise InvalidPrincipal(f"leading or trailing whitespace in {kind} principal")
     match kind:
         case PrincipalKind.USER:
             local, at, domain = value.rpartition("@")
@@ -79,7 +81,12 @@ def _validate(kind: PrincipalKind, value: str) -> None:
                 raise InvalidPrincipal(f"whitespace in email: {value!r}")
         case PrincipalKind.GROUP:
             source, sep, group_id = value.partition(":")
-            if not sep or not SOURCE_RE.match(source) or not group_id:
+            if (
+                not sep
+                or not SOURCE_RE.match(source)
+                or group_id != group_id.strip()
+                or not group_id
+            ):
                 raise InvalidPrincipal(f"group must be <source>:<id>: {value!r}")
         case PrincipalKind.DOMAIN:
             if not DOMAIN_RE.match(value):
@@ -89,7 +96,8 @@ def _validate(kind: PrincipalKind, value: str) -> None:
                 raise InvalidPrincipal(f"not a source name: {value!r}")
         case PrincipalKind.REPO_TEAM:
             org, sep, team = value.partition("/")
-            if not sep or not org or not team or "/" in team:
+            parts = (org, team)
+            if not sep or "/" in team or any(not p or p != p.strip() for p in parts):
                 raise InvalidPrincipal(f"repo-team must be <org>/<team>: {value!r}")
 
 

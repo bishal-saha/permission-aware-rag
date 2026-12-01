@@ -42,4 +42,6 @@ def scoped(engine: Engine, principals: Iterable[Principal | str]) -> Iterator[Co
             )
             yield conn
         finally:
-            trans.rollback()
+            # A caller that committed has already ended it (and with it the principals).
+            if trans.is_active:
+                trans.rollback()

@@ -55,11 +55,11 @@ def server_dsn() -> Iterator[str]:
 
 
 @pytest.fixture(scope="session")
-def dsns(server_dsn: str) -> Dsns:
+def dsns(server_dsn: str) -> Iterator[Dsns]:
     database = f"parag_test_{uuid.uuid4().hex[:8]}"
     su = create_engine(server_dsn, poolclass=NullPool, isolation_level="AUTOCOMMIT")
     with su.connect() as conn:
-        for name in ("t_owner", "t_query", "t_ingest"):
+        for name in ("t_query", "t_ingest", "t_bypass", "t_extra", "t_owner"):
             conn.execute(text(f"DROP ROLE IF EXISTS {name}"))
         conn.execute(text(f"CREATE ROLE t_owner LOGIN CREATEROLE PASSWORD '{PASSWORD}'"))
         conn.execute(text(f"CREATE DATABASE {database} OWNER t_owner"))
@@ -73,17 +73,24 @@ def dsns(server_dsn: str) -> Dsns:
 
     owner = _as(server_dsn, "t_owner", database)
     migrate.upgrade(owner)
-    eng = create_engine(owner, poolclass=NullPool, isolation_level="AUTOCOMMIT")
-    with eng.connect() as conn:
+    # The superuser (not the owner) creates the logins: on a reused server parag_query may
+    # predate this t_owner, which then has no right to grant it.
+    su = create_engine(server_dsn, poolclass=NullPool, isolation_level="AUTOCOMMIT")
+    with su.connect() as conn:
         conn.execute(text(f"CREATE ROLE t_query LOGIN PASSWORD '{PASSWORD}' IN ROLE parag_query"))
         conn.execute(text(f"CREATE ROLE t_ingest LOGIN PASSWORD '{PASSWORD}' IN ROLE parag_ingest"))
-    eng.dispose()
-    return Dsns(
+    yield Dsns(
         superuser=su_db,
         owner=owner,
         query=_as(server_dsn, "t_query", database),
         ingest=_as(server_dsn, "t_ingest", database),
     )
+    # Leave a shared server (PARAG_TEST_DSN) as we found it, so the next run can start clean.
+    with su.connect() as conn:
+        conn.execute(text(f"DROP DATABASE IF EXISTS {database} WITH (FORCE)"))
+        for name in ("t_query", "t_ingest", "t_bypass", "t_extra", "t_owner"):
+            conn.execute(text(f"DROP ROLE IF EXISTS {name}"))
+    su.dispose()
 
 
 def _engine(url: str) -> Iterator[Engine]:

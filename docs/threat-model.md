@@ -29,9 +29,19 @@ the principals set for its transaction**, and sees nothing when none are set.
    login is not a superuser, cannot become a superuser or a `BYPASSRLS` role, does not own (and
    cannot become the owner of) any table in `parag`, is a member of `parag_query`, is not a member
    of `parag_ingest`, and cannot write content tables.
-5. **No definer-rights views** in `parag` (a test fails if one appears).
-6. **Principal ids are validated** before they reach the setting: no control characters, so no
-   newline can split one principal into two.
+5. **Row-level security is checked as well as the role:** the doctor refuses a connection when
+   RLS is off or not forced on a protected table, when the `query_read` policy is missing or
+   changed, when any extra policy exists (permissive policies are OR'd, so one `USING (true)`
+   opens everything), or when `current_principals()` is missing. Pooled query connections are
+   recycled every 5 minutes, so the checks run again.
+6. **A chunk's ACL is always its document's ACL.** Triggers copy the document ACL onto every chunk
+   on insert and update, and push a document ACL change (a revocation) to all its chunks in the
+   same transaction. A writer cannot give a chunk a wider ACL than its document.
+7. **No definer-rights views** in `parag` (a test fails if one appears).
+8. **Principal ids are validated** before they reach the setting: no control characters, so no
+   newline can split one principal into two, and no leading or trailing
+   whitespace, so two principals cannot differ only by a space. The database repeats the
+   control-character rule as CHECK constraints on `memberships` and on document ACLs.
 
 ## Known limits (stated, not hidden)
 
@@ -41,6 +51,12 @@ the principals set for its transaction**, and sees nothing when none are set.
   parameters only) and never accepts SQL from callers.
 - **The query role can read the identity tables** (`memberships`, `sources`, `identity_state`) to
   expand principals. Group membership is therefore visible to the service, not to end users.
+- **Table statistics.** The query role can read `pg_class.reltuples`, an estimate of how many
+  chunks exist in total (not which, and not whose). Accepted.
+- **Cache after a restore.** The principal cache trusts `membership_version`. Restoring an older
+  backup can bring back a version number a running process has already cached, so that process
+  may serve old principal sets until the cache TTL (60 s by default) expires. Restart the query
+  service after a restore.
 - **Counts and timing.** Row-level security filters rows, but an API that returns totals or takes
   measurably longer for hidden matches can leak their existence. The query API (phase 3) returns no
   totals; timing is measured in the benchmarks.

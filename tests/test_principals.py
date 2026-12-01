@@ -71,7 +71,7 @@ group_ids = st.text(
     alphabet=st.characters(min_codepoint=0x20, blacklist_categories=("Cs", "Cc")),
     min_size=1,
     max_size=40,
-)
+).filter(lambda s: s == s.strip())  # edge whitespace is rejected by design
 sources = st.from_regex(r"\A[a-z][a-z0-9_-]{0,10}\Z")
 
 
