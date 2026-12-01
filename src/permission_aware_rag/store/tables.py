@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    Interval,
     MetaData,
     Table,
     Text,
@@ -40,6 +41,8 @@ documents = Table(
     Column("acl_principals", ARRAY(Text), nullable=False),
     Column("acl_digest", Text),
     Column("content_digest", Text),
+    Column("acl_valid_until", DateTime(timezone=True)),
+    Column("source_version", Text),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("source", "external_id"),
 )
@@ -58,6 +61,9 @@ chunks = Table(
     Column("text", Text, nullable=False),
     Column("embedding", Vector(EMBEDDING_DIM)),
     Column("acl_principals", ARRAY(Text), nullable=False),
+    # Copies of the document's, kept exact by triggers (so search filters chunks without a join).
+    Column("source", Text, nullable=False),
+    Column("acl_valid_until", DateTime(timezone=True)),
     UniqueConstraint("document_id", "ordinal"),
 )
 
@@ -107,6 +113,33 @@ chunk_stats = Table(
     Column("id", Integer, primary_key=True),
     Column("chunks", BigInteger, nullable=False),
     Column("refreshed_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+sync_state = Table(
+    "sync_state",
+    metadata,
+    Column("source", Text, ForeignKey("parag.sources.name", ondelete="CASCADE"), primary_key=True),
+    Column("kind", Text, primary_key=True),  # changes | identity | reconcile
+    Column("cursor", Text),
+    Column("fresh_as_of", DateTime(timezone=True)),
+    Column("max_age", Interval, nullable=False),
+    Column("last_run_at", DateTime(timezone=True)),
+    Column("last_error", Text),
+)
+
+sync_block = Table(
+    "sync_block",
+    metadata,
+    Column("source", Text, ForeignKey("parag.sources.name", ondelete="CASCADE"), primary_key=True),
+    Column("reason", Text, nullable=False),
+    Column("blocked_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+sync_clock = Table(
+    "sync_clock",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("frozen_at", DateTime(timezone=True)),
 )
 
 # Tables whose rows are protected by row-level security (they carry acl_principals).

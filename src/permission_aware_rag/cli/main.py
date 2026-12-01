@@ -13,10 +13,16 @@ from sqlalchemy.pool import NullPool
 from permission_aware_rag import __version__, demo
 from permission_aware_rag.config import Settings
 from permission_aware_rag.db import scoped
-from permission_aware_rag.doctor import UnsafeQueryRole, check_query_role, make_query_engine
+from permission_aware_rag.doctor import (
+    UnsafeQueryRole,
+    check_query_role,
+    make_query_engine,
+)
+from permission_aware_rag.doctor import warnings as doctor_warnings
 from permission_aware_rag.identity.expand import expand
 from permission_aware_rag.principals import InvalidPrincipal
 from permission_aware_rag.store import migrate
+from permission_aware_rag.sync import freshness
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
 db_app = typer.Typer(no_args_is_help=True, help="Database: migrations and checks.")
@@ -73,6 +79,7 @@ def db_doctor() -> None:
         with engine.connect() as conn:
             user = conn.execute(text("SELECT current_user")).scalar_one()
             problems = check_query_role(conn)
+            notes = [] if problems else doctor_warnings(conn)
     finally:
         engine.dispose()
     if problems:
@@ -83,6 +90,8 @@ def db_doctor() -> None:
     console.print(
         f"[green]OK[/green] query role {escape(user)} cannot read around row-level security."
     )
+    for note in notes:
+        console.print(f"[yellow]note[/yellow] {escape(note)}")
 
 
 def _embed(settings: Settings, *, reembed: bool = False) -> None:
@@ -180,7 +189,12 @@ def demo_synth(
             elif conn.execute(text("SELECT count(*) FROM parag.documents")).scalar_one():
                 console.print("Data exists already; use --reset to replace it.")
                 raise typer.Exit(1)
+            # The fake sources run on the database's clock, so a planted expiry means the same
+            # moment to the fake (the oracle) and to row-level security.
+            world.drive.now = freshness.clock(conn)
             reports = sync_world(conn, world)
+            for r in reports:  # a snapshot nothing will resync: vouch for it for a long time
+                demo.vouch_for_demo(conn, r.source)
     finally:
         ingest.dispose()
     table = Table(title=f"Synced the synthetic org (seed {seed}, {people} people)")

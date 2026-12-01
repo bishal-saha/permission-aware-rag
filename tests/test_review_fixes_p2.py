@@ -160,5 +160,5 @@ def test_deleting_many_documents_uses_one_parameter(ingest_engine: Engine) -> No
                 "SELECT 'list', g::text, 'doc', '{}' FROM generate_series(1, 70000) g"
             )
         )
-    with ingest_engine.begin() as conn:
-        assert full_sync(conn, ListConnector()).deleted == 70_000
+    with ingest_engine.begin() as conn:  # (confirmed past the mass-delete guard)
+        assert full_sync(conn, ListConnector(), allow_mass_delete=True).deleted == 70_000

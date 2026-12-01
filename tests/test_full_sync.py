@@ -9,6 +9,8 @@ from sqlalchemy import Engine, text
 from permission_aware_rag.acl import acl_digest
 from permission_aware_rag.connectors.base import (
     Acl,
+    Change,
+    ChangeBatch,
     ConnectorError,
     DocumentMeta,
     IdentityLink,
@@ -30,6 +32,7 @@ class Doc:
     content: str
     acl: Acl
     url: str | None = None
+    version: str | None = None
 
 
 @dataclass
@@ -42,6 +45,18 @@ class ListConnector:
     user_memberships: set[tuple[str, str]] = field(default_factory=set)
     links: set[IdentityLink] = field(default_factory=set)
     fail_on: str | None = None
+    events: list[Change] = field(default_factory=list)  # the change feed; the cursor is an index
+    acl_depends_on_identity: bool = False
+    content_reads: list[str] = field(default_factory=list)  # every fetch_content call
+
+    def changes(self, since: str | None) -> ChangeBatch:
+        if since is None:
+            return ChangeBatch((), str(len(self.events)))
+        return ChangeBatch(tuple(self.events[int(since) :]), str(len(self.events)))
+
+    def fetch_meta(self, external_id: str) -> DocumentMeta | None:
+        d = self.docs.get(external_id)
+        return None if d is None else DocumentMeta(external_id, d.title, d.url, version=d.version)
 
     def list_principals(self) -> PrincipalSnapshot:
         return PrincipalSnapshot(
@@ -51,9 +66,10 @@ class ListConnector:
         )
 
     def list_documents(self) -> Iterable[DocumentMeta]:
-        return [DocumentMeta(k, d.title, d.url) for k, d in self.docs.items()]
+        return [m for k in self.docs if (m := self.fetch_meta(k)) is not None]
 
     def fetch_content(self, external_id: str) -> str:
+        self.content_reads.append(external_id)
         if external_id == self.fail_on:
             raise RuntimeError("source went away")
         return self.docs[external_id].content

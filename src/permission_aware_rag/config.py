@@ -27,3 +27,21 @@ class Settings(BaseSettings):
     api_key: SecretStr | None = None
     # Readers whose estimated breadth is at or below this many chunks get the exact query path.
     exact_path_max_chunks: int = 5000
+    # Mass-delete guard: a pass that would delete at least this many documents AND more than this
+    # share of a source holds the deletes and hides the source until an operator confirms
+    # (`parag sync run <source> --reconcile --allow-mass-delete`) or the documents come back.
+    mass_delete_min: int = 50
+    mass_delete_fraction: float = 0.2
+    # Default staleness limits (seconds) per kind of pass, copied to a source's sync_state rows
+    # when they are created; `parag sync limits` changes them per source.
+    max_age_changes_s: int = 15 * 60
+    max_age_identity_s: int = 30 * 60
+    max_age_reconcile_s: int = 3 * 60 * 60
+    # How often the worker runs each kind of pass (seconds).
+    every_changes_s: int = 60
+    every_identity_s: int = 5 * 60
+    every_reconcile_s: int = 60 * 60
+    every_embed_s: int = 60
+    # Which connectors the worker runs: "demo" (the seeded fake Kestrel world) until real
+    # connectors arrive.
+    connectors: str = "demo"

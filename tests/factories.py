@@ -1,12 +1,26 @@
 """Small helpers that write test data through the ingest role."""
 
+from datetime import timedelta
+
 from sqlalchemy import Connection, insert
 
 from permission_aware_rag.store.tables import chunks, documents, sources
+from permission_aware_rag.sync import freshness
+
+# Long enough that a test never sees its own source go stale.
+FOREVER = timedelta(days=36500)
 
 
-def add_source(conn: Connection, name: str) -> None:
+def add_source(conn: Connection, name: str, *, fresh: bool = True) -> None:
+    """A source, fresh for every kind of pass unless `fresh=False` (then it is hidden)."""
     conn.execute(insert(sources).values(name=name))
+    if fresh:
+        mark_fresh(conn, name)
+
+
+def mark_fresh(conn: Connection, name: str) -> None:
+    freshness.ensure_state(conn, name, dict.fromkeys(freshness.KINDS, FOREVER))
+    freshness.vouch(conn, name, freshness.KINDS, freshness.clock(conn))
 
 
 def add_document(

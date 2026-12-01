@@ -7,7 +7,7 @@ checks on every new physical connection and refuses to hand out an unsafe one.
 
 from typing import Any
 
-from sqlalchemy import Connection, Engine, create_engine, event
+from sqlalchemy import Connection, Engine, create_engine, event, text
 
 # Each row is one problem, as text. No rows means the connection is safe to query with.
 # pg_has_role(…, 'MEMBER') also counts roles current_user could SET ROLE to or grant itself.
@@ -67,7 +67,7 @@ SELECT 'can read parag.' || c.relname
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = 'parag' AND c.relkind IN ('r', 'p', 'v', 'm')
     AND c.relname NOT IN ('documents', 'chunks', 'memberships', 'sources', 'identity_state',
-                          'embedding_index', 'principal_stats', 'chunk_stats')
+                          'embedding_index', 'principal_stats', 'chunk_stats', 'sync_clock')
     AND has_table_privilege(current_user, c.oid, 'SELECT')
 UNION ALL
 -- 4. Row-level security is really on, forced, and has exactly the expected policies.
@@ -91,7 +91,9 @@ SELECT 'no read policy for parag_query on parag.' || c.relname
       SELECT 1 FROM pg_policy p
       WHERE p.polrelid = c.oid AND p.polname = 'query_read' AND p.polcmd = 'r'
         AND p.polpermissive AND p.polroles = ARRAY[to_regrole('parag_query')]::oid[]
-        AND pg_get_expr(p.polqual, p.polrelid) LIKE '%parag.current_principals()%')
+        AND pg_get_expr(p.polqual, p.polrelid) LIKE '%parag.current_principals()%'
+        AND pg_get_expr(p.polqual, p.polrelid) LIKE '%parag.hidden_sources()%'
+        AND pg_get_expr(p.polqual, p.polrelid) LIKE '%acl_valid_until > ( SELECT parag.clock()%')
 UNION ALL
 -- Permissive policies are OR'd: one extra "USING (true)" opens every row.
 SELECT 'extra policy on parag.' || c.relname || ': ' || p.polname
@@ -137,6 +139,21 @@ def _problems_dbapi(dbapi_conn: Any) -> list[str]:
     # The check ran inside an implicit transaction; leave the connection clean.
     dbapi_conn.rollback()
     return problems
+
+
+# Not unsafe, but worth knowing: things that make parag hide (or keep) more than the clock says.
+WARNINGS_SQL = """
+SELECT 'the database clock is frozen at ' || frozen_at::text
+       || ' (parag.sync_clock): expiry and staleness are judged at that time'
+  FROM parag.sync_clock WHERE frozen_at IS NOT NULL
+UNION ALL
+SELECT 'source ' || s || ' is hidden: never synced, stale or blocked (see parag sync status)'
+  FROM unnest(parag.hidden_sources()) AS s
+"""
+
+
+def warnings(conn: Connection) -> list[str]:
+    return [str(w) for w in conn.execute(text(WARNINGS_SQL)).scalars()]
 
 
 def check_query_role(conn: Connection) -> list[str]:

@@ -92,7 +92,7 @@ def test_poisoned_document_does_not_block_a_revocation(
     conn.docs["a"].acl = Acl(frozenset({ALICE}))  # revoke bob
     conn.docs["b"].content = "changed"
     # The chunk write for b fails in the database (simulated: parse lets a NUL through).
-    monkeypatch.setattr("permission_aware_rag.sync.full.parse", lambda c, m: "nul\x00here")
+    monkeypatch.setattr("permission_aware_rag.sync.apply.parse", lambda c, m: "nul\x00here")
     report = sync(ingest_engine, conn)
     assert report.failed == 1
     assert "a" not in visible(query_engine, [BOB])  # the revocation landed

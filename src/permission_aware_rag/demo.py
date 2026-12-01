@@ -4,11 +4,26 @@ Four people, five documents across three sources, and one nested group:
 bob is in the GitHub team kestrel/platform, which is inside the Drive group engineering.
 """
 
+from datetime import timedelta
+
 from sqlalchemy import Connection, insert, text
 
 from permission_aware_rag.identity.graph import add_membership, add_source
 from permission_aware_rag.principals import domain, group, repo_team, user
 from permission_aware_rag.store.tables import chunks, documents
+from permission_aware_rag.sync import freshness
+
+# The demo is a snapshot with no source behind it to sync from, so its sources are vouched for
+# once, for a long time; a real source goes stale (and hidden) when its sync stops.
+DEMO_MAX_AGE = timedelta(days=3650)
+
+
+def vouch_for_demo(conn: Connection, source: str) -> None:
+    freshness.ensure_state(conn, source, dict.fromkeys(freshness.KINDS, DEMO_MAX_AGE))
+    for kind in freshness.KINDS:
+        freshness.set_max_age(conn, source, kind, DEMO_MAX_AGE)
+    freshness.vouch(conn, source, freshness.KINDS, freshness.clock(conn))
+
 
 ALL_STAFF = group("gdrive", "all-staff")
 FINANCE = group("gdrive", "finance")
@@ -54,6 +69,7 @@ def reset(conn: Connection) -> None:
 def seed(conn: Connection) -> None:
     for source in ("gdrive", "github", "confluence"):
         add_source(conn, source)
+        vouch_for_demo(conn, source)
     add_membership(conn, domain("kestrel.example"), ALL_STAFF)
     add_membership(conn, user("alice@kestrel.example"), FINANCE)
     add_membership(conn, user("bob@kestrel.example"), PLATFORM)

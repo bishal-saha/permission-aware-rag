@@ -31,6 +31,7 @@ import numpy as np
 from sqlalchemy import Engine, create_engine, insert, text
 
 from permission_aware_rag.config import Settings
+from permission_aware_rag.demo import vouch_for_demo
 from permission_aware_rag.doctor import make_query_engine
 from permission_aware_rag.identity.graph import add_source
 from permission_aware_rag.ingest.embed import refresh_principal_stats
@@ -79,6 +80,8 @@ def build_corpus(
     shares = rng.permutation(n_docs) / n_docs
     with ingest.begin() as conn:
         add_source(conn, SOURCE)
+        # No sync will ever vouch for the bench's source: vouch once, for as long as it runs.
+        vouch_for_demo(conn, SOURCE)
         rows = [
             {
                 "source": SOURCE,

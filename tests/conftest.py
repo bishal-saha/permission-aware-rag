@@ -19,6 +19,7 @@ import pytest
 from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.pool import NullPool
 
+from permission_aware_rag.connectors.fake.world import NOW
 from permission_aware_rag.store import migrate
 
 DEFAULT_IMAGE = "pgvector/pgvector:0.8.7-pg18"
@@ -121,7 +122,9 @@ def query_engine(dsns: Dsns) -> Iterator[Engine]:
 
 @pytest.fixture
 def clean_db(owner_engine: Engine) -> Iterator[None]:
-    """Empty every table before the test (TRUNCATE is not subject to RLS)."""
+    """Empty every table before the test (TRUNCATE is not subject to RLS), and freeze the database
+    clock at the fake world's NOW: the fakes' planted expiries are relative to it, and a test must
+    not depend on the wall clock."""
     with owner_engine.begin() as conn:
         conn.execute(
             text(
@@ -131,6 +134,7 @@ def clean_db(owner_engine: Engine) -> Iterator[None]:
                 "UPDATE parag.chunk_stats SET chunks = 0"
             )
         )
+        conn.execute(text("UPDATE parag.sync_clock SET frozen_at = :now"), {"now": NOW})
     yield
 
 
