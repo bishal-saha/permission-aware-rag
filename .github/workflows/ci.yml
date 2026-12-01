@@ -57,7 +57,7 @@ jobs:
     # runs 100 on every image).
     name: Leak test (shard ${{ matrix.shard }}/16)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -65,6 +65,7 @@ jobs:
     env:
       PARAG_TEST_IMAGE: pgvector/pgvector:0.8.7-pg18
       PARAG_LEAK_EXAMPLES: "625"
+      PARAG_LEAK_TIMEOUT: "0" # the job's own timeout-minutes is the limit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

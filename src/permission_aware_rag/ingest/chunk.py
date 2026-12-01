@@ -13,8 +13,10 @@ of the two chunks.
 import re
 from dataclasses import dataclass
 
-CHUNKER_VERSION = "c1"
-_SENTENCE_END = re.compile(r"[.!?][)\"']?\s")
+CHUNKER_VERSION = "c2"
+# A sentence ends at . ! ? followed by space, or at a CJK mark (ideographic full stop, fullwidth
+# ! and ?), which no space follows.
+_SENTENCE_END = re.compile(r"[.!?][)\"']?\s|[\u3002\uff01\uff1f]")
 
 
 @dataclass(frozen=True, slots=True)

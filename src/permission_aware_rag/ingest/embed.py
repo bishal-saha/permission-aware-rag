@@ -113,24 +113,33 @@ class EmbedReport:
 
 
 _PENDING = text(
-    "SELECT id, text FROM parag.chunks WHERE embedding IS NULL ORDER BY id "
-    "LIMIT :batch FOR UPDATE SKIP LOCKED"
+    "SELECT id, text FROM parag.chunks WHERE embedding IS NULL ORDER BY id LIMIT :batch"
 )
+_MODEL_FOR_SHARE = text("SELECT model FROM parag.embedding_index WHERE id = 1 FOR SHARE")
+_MODEL_FOR_UPDATE = text("SELECT model FROM parag.embedding_index WHERE id = 1 FOR UPDATE")
+# Only chunks still waiting: one embedded meanwhile (by another run) is left as it is.
 _SET = (
     update(chunks)
     .where(chunks.c.id == bindparam("cid"))
+    .where(chunks.c.embedding.is_(None))
     .values(embedding=bindparam("vec"))
-)  # fmt: skip
+)
 
 
 def embed_pending(
     engine: Engine, embedder: Embedder, *, batch: int = 64, reembed: bool = False
 ) -> EmbedReport:
-    """Embed every chunk that has no embedding yet (ingest engine). Refreshes breadth stats."""
+    """Embed every chunk that has no embedding yet (ingest engine). Refreshes breadth stats.
+
+    No row is locked while the model runs: a batch is read, embedded outside any transaction, and
+    written in a short one that first re-reads the index's model (FOR SHARE). A re-embed to another
+    model that started meanwhile (it takes the row FOR UPDATE) makes this run stop with
+    ModelMismatch instead of writing old-model vectors into the new index.
+    """
     if embedder.dim != EMBEDDING_DIM:
         raise ModelMismatch(f"{embedder.name} is {embedder.dim}-d; the index is {EMBEDDING_DIM}-d")
     with engine.begin() as conn:
-        stored = conn.execute(select(embedding_index.c.model)).scalar_one_or_none()
+        stored = conn.execute(_MODEL_FOR_UPDATE).scalar_one_or_none()
         if stored is None:
             conn.execute(
                 embedding_index.insert().values(id=1, model=embedder.name, dim=embedder.dim)
@@ -146,15 +155,19 @@ def embed_pending(
             conn.execute(text("UPDATE parag.chunks SET embedding = NULL"))
     done = 0
     while True:
-        with engine.begin() as conn:
+        with engine.connect() as conn:
             rows = conn.execute(_PENDING, {"batch": batch}).all()
-            if not rows:
-                break
-            vectors = embedder.embed([r.text for r in rows])
+        if not rows:
+            break
+        vectors = embedder.embed([r.text for r in rows])
+        with engine.begin() as conn:
+            current = conn.execute(_MODEL_FOR_SHARE).scalar_one_or_none()
+            if current != embedder.name:
+                raise ModelMismatch(f"the index switched to {current} during this run")
             conn.execute(
                 _SET, [{"cid": r.id, "vec": v} for r, v in zip(rows, vectors, strict=True)]
             )
-            done += len(rows)
+        done += len(rows)
     with engine.begin() as conn:
         refresh_principal_stats(conn)
     return EmbedReport(embedder.name, done)
@@ -162,6 +175,8 @@ def embed_pending(
 
 def refresh_principal_stats(conn: Connection) -> None:
     """Recount embedded chunks per principal (ingest connection). Only steers the query path."""
+    # Serialised: two refreshes at once would both DELETE, then both INSERT the same keys.
+    conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('parag:stats', 0))"))
     conn.execute(
         text(
             "DELETE FROM parag.principal_stats; "

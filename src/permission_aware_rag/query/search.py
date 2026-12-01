@@ -10,7 +10,8 @@ principals, whatever the SQL says. The path only decides how COMPLETE the top-k 
 - **hnsw**: walk the HNSW index with `hnsw.iterative_scan = relaxed_order`, letting RLS drop what
   the reader may not see, until k rows pass or `hnsw.max_scan_tuples` is reached; re-sort in a
   materialised CTE (relaxed order can return rows slightly out of order). Fast for wide readers;
-  for a narrow reader the scan may give up before k, which is why narrow readers go exact.
+  for a narrow reader the scan may give up before k, which is why narrow readers go exact (and
+  why `auto` redoes a short HNSW result on the exact path).
 
 `auto` estimates breadth from `principal_stats` (an upper bound: overlapping principals are
 counted twice) and picks exact at or below `exact_max` chunks. A result with fewer than k hits is
@@ -24,6 +25,7 @@ from typing import Literal
 from sqlalchemy import Connection, Engine, text
 
 from permission_aware_rag.db import principals_setting, scoped
+from permission_aware_rag.ingest.embed import ModelMismatch
 from permission_aware_rag.principals import Principal
 
 Path = Literal["exact", "hnsw"]
@@ -46,6 +48,8 @@ class SearchResult:
     path: Path
     complete: bool  # False when fewer than k chunks came back
 
+
+_MODEL = text("SELECT model FROM parag.embedding_index WHERE id = 1")
 
 _ESTIMATE = text(
     "SELECT LEAST((SELECT chunks FROM parag.chunk_stats WHERE id = 1), "
@@ -87,11 +91,20 @@ def _vector_literal(vector: Iterable[float]) -> str:
     return "[" + ",".join(repr(float(v)) for v in vector) + "]"
 
 
+DEFAULT_EF_SEARCH = 100
+DEFAULT_MAX_SCAN_TUPLES = 20_000
+
 _PIN: dict[Path, str] = {
-    # One statement each (one round trip). Transaction-local, like the principals.
-    "exact": "SELECT set_config('enable_indexscan', 'off', true)",
+    # One statement each (one round trip). Transaction-local, like the principals. Each path also
+    # turns back on what the other turns off, so the fallback below can switch within one scope.
+    "exact": (
+        "SELECT set_config('enable_indexscan', 'off', true), "
+        "set_config('enable_seqscan', 'on', true), "
+        "set_config('enable_bitmapscan', 'on', true)"
+    ),
     "hnsw": (
-        "SELECT set_config('enable_seqscan', 'off', true), "
+        "SELECT set_config('enable_indexscan', 'on', true), "
+        "set_config('enable_seqscan', 'off', true), "
         "set_config('enable_bitmapscan', 'off', true), "
         "set_config('hnsw.iterative_scan', 'relaxed_order', true), "
         "set_config('hnsw.ef_search', :ef, true), "
@@ -116,19 +129,36 @@ def search(
     k: int = 8,
     path: Path | Literal["auto"] = "auto",
     exact_max: int = 5000,
-    ef_search: int = 100,
-    max_scan_tuples: int = 20_000,
+    ef_search: int = DEFAULT_EF_SEARCH,
+    max_scan_tuples: int = DEFAULT_MAX_SCAN_TUPLES,
+    model: str | None = None,
 ) -> SearchResult:
-    """The k chunks nearest to `vector` that the holder of `principals` may read (query engine)."""
+    """The k chunks nearest to `vector` that the holder of `principals` may read (query engine).
+
+    `model`: the embedding model `vector` came from. Checked against the index inside this same
+    transaction (ModelMismatch), so a re-embed cannot slip in between check and search.
+
+    With `path="auto"`, an HNSW result shorter than k is redone on the exact path: a short HNSW
+    result can mean the scan gave up among chunks the reader cannot see, and `complete` must only
+    ever reflect what the reader can see. An explicit `path="hnsw"` (the bench) is left as it is.
+    """
     if not 1 <= k <= 100:
         raise ValueError("k must be between 1 and 100")
     held = [p for p in principals_setting(principals).split("\n") if p]
     with scoped(engine, held) as conn:
+        if model is not None:
+            stored = conn.execute(_MODEL).scalar_one_or_none()
+            if stored != model:
+                raise ModelMismatch(f"the index was built with {stored}, not {model}")
         chosen: Path = path if path != "auto" else (
             "exact" if estimate_visible(conn, held) <= exact_max else "hnsw"
         )  # fmt: skip
         _pin(conn, chosen, ef_search, max_scan_tuples)
         rows = conn.execute(text(_SQL[chosen]), _params(held, vector, k)).all()
+        if path == "auto" and chosen == "hnsw" and len(rows) < k:
+            chosen = "exact"
+            _pin(conn, chosen, ef_search, max_scan_tuples)
+            rows = conn.execute(text(_SQL[chosen]), _params(held, vector, k)).all()
     hits = [
         Hit(r.source, r.external_id, r.title, r.url, r.ordinal, r.text, float(r.distance))
         for r in rows
@@ -142,6 +172,6 @@ def explain(
     """The plan Postgres uses for a path (for tests and the bench)."""
     held = sorted(principals)
     with scoped(engine, held) as conn:
-        _pin(conn, path, 100, 20_000)
+        _pin(conn, path, DEFAULT_EF_SEARCH, DEFAULT_MAX_SCAN_TUPLES)
         rows = conn.execute(text("EXPLAIN (COSTS OFF) " + _SQL[path]), _params(held, vector, k))
         return "\n".join(r[0] for r in rows)

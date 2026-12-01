@@ -74,7 +74,8 @@ def test_plans_are_pinned(query_engine: Engine) -> None:
 @pytest.mark.usefixtures("corpus")
 def test_auto_picks_by_estimated_breadth(query_engine: Engine) -> None:
     assert search(query_engine, [ALICE], vec("x")).path == "exact"  # 2 chunks <= 5000
-    assert search(query_engine, [ALICE], vec("x"), exact_max=1).path == "hnsw"
+    # k=2 = everything alice can see, so the HNSW result is complete and no fallback happens
+    assert search(query_engine, [ALICE], vec("x"), k=2, exact_max=1).path == "hnsw"
     assert search(query_engine, [ALICE], vec("x"), exact_max=2).path == "exact"
 
 

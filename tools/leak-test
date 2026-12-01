@@ -17,7 +17,7 @@ mkdir -p "$logs"
 echo "leak-test: $total sequences in $shards shards of $per_shard"
 pids=()
 for shard in $(seq 1 "$shards"); do
-  PARAG_LEAK_EXAMPLES=$per_shard uv run --project "$root" pytest "$root/tests/test_leak_property.py" \
+  PARAG_LEAK_EXAMPLES=$per_shard PARAG_LEAK_TIMEOUT=0 uv run --project "$root" pytest "$root/tests/test_leak_property.py" \
     -q -p no:cacheprovider -o timeout=0 --hypothesis-seed="$shard" \
     >"$logs/shard-$shard.log" 2>&1 &
   pids+=("$!")

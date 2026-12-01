@@ -10,6 +10,7 @@ import hashlib
 from collections.abc import Iterable
 
 from permission_aware_rag.ingest import chunk as chunker
+from permission_aware_rag.ingest import parse as parser
 from permission_aware_rag.principals import Principal
 
 
@@ -24,7 +25,9 @@ def acl_digest(principals: Iterable[str]) -> str:
 
 
 def content_digest(content: str, mime_type: str) -> str:
-    """Digest of what the chunks are made from: the content, its type, and the chunker version
-    (read at call time, so a version bump re-chunks every document on the next sync)."""
-    joined = "\n".join((chunker.CHUNKER_VERSION, mime_type, content))
-    return "sha256:" + hashlib.sha256(joined.encode()).hexdigest()
+    """Digest of what the chunks are made from: the content, its type, and the parser and chunker
+    versions (read at call time, so a version bump re-processes every document on the next sync)."""
+    versions = f"{parser.PARSER_VERSION}/{chunker.CHUNKER_VERSION}"
+    joined = "\n".join((versions, mime_type, content))
+    # surrogatepass: a lone surrogate from a source must not make the digest (and the sync) fail.
+    return "sha256:" + hashlib.sha256(joined.encode("utf-8", "surrogatepass")).hexdigest()

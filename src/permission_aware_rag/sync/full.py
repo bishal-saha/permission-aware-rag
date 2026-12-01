@@ -35,12 +35,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from sqlalchemy import Connection, func, insert, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from permission_aware_rag.acl import acl_digest, content_digest
 from permission_aware_rag.connectors.base import Acl, Connector, ConnectorError, IdentityLink
 from permission_aware_rag.identity.graph import MEMBER_KINDS, add_source
 from permission_aware_rag.ingest.chunk import chunk
-from permission_aware_rag.ingest.parse import UnsupportedContent, parse
+from permission_aware_rag.ingest.parse import UnsupportedContent, clean, parse
 from permission_aware_rag.principals import InvalidPrincipal, Principal, PrincipalKind, user
 from permission_aware_rag.store.tables import chunks, documents, identity_links, memberships
 
@@ -59,6 +60,7 @@ class SyncReport:
     unresolved_users: int = 0
     rejected_principals: int = 0
     unparsed: int = 0  # documents stored without chunks: a content type parag cannot parse yet
+    failed: int = 0  # documents whose chunks could not be written (kept, ACL applied, retried)
 
 
 class _Counts(dict[str, int]):
@@ -235,6 +237,7 @@ def full_sync(conn: Connection, connector: Connector) -> SyncReport:
         content = connector.fetch_content(meta.external_id)
         c_digest = content_digest(content, meta.mime_type)
         row = stored.get(meta.external_id)
+        title, url = clean(meta.title), clean(meta.url) if meta.url is not None else None
 
         if row is None:
             doc_id = conn.execute(
@@ -242,23 +245,23 @@ def full_sync(conn: Connection, connector: Connector) -> SyncReport:
                 .values(
                     source=source,
                     external_id=meta.external_id,
-                    title=meta.title,
-                    url=meta.url,
+                    title=title,
+                    url=url,
                     acl_principals=list(acl),
                     acl_digest=a_digest,
                     content_digest=c_digest,
                 )
                 .returning(documents.c.id)
             ).scalar_one()
-            _write_chunks(conn, doc_id, content, meta.mime_type, acl, counts)
+            _write_chunks_safely(conn, doc_id, content, meta.mime_type, acl, counts)
             counts.bump("added")
             continue
 
         acl_changed = row.acl_digest != a_digest or tuple(row.acl_principals) != acl
         content_changed = row.content_digest != c_digest
         changed: dict[str, object] = {}
-        if (row.title, row.url) != (meta.title, meta.url):
-            changed.update(title=meta.title, url=meta.url)
+        if (row.title, row.url) != (title, url):
+            changed.update(title=title, url=url)
             counts.bump("metadata_updated")
         if acl_changed:
             # The trigger copies the new ACL to every chunk in this same statement.
@@ -275,7 +278,7 @@ def full_sync(conn: Connection, connector: Connector) -> SyncReport:
             )
         if content_changed:
             conn.execute(text("DELETE FROM parag.chunks WHERE document_id = :id"), {"id": row.id})
-            _write_chunks(conn, row.id, content, meta.mime_type, acl, counts)
+            _write_chunks_safely(conn, row.id, content, meta.mime_type, acl, counts)
         if not changed:
             counts.bump("unchanged")
 
@@ -288,6 +291,28 @@ def full_sync(conn: Connection, connector: Connector) -> SyncReport:
         counts.bump("deleted", len(gone))
 
     return SyncReport(source=source, memberships=len(wanted), links=len(snapshot.links), **counts)
+
+
+def _write_chunks_safely(
+    conn: Connection,
+    doc_id: int,
+    content: str,
+    mime_type: str,
+    acl: tuple[str, ...],
+    counts: _Counts,
+) -> None:
+    """Write one document's chunks in a savepoint. If the database refuses them, the document keeps
+    no chunks and its content digest is cleared (so the next sync retries it), and the rest of the
+    sync, revocations included, still commits."""
+    try:
+        with conn.begin_nested():
+            _write_chunks(conn, doc_id, content, mime_type, acl, counts)
+    except DBAPIError:
+        counts.bump("failed")
+        conn.execute(text("DELETE FROM parag.chunks WHERE document_id = :id"), {"id": doc_id})
+        conn.execute(
+            text("UPDATE parag.documents SET content_digest = NULL WHERE id = :id"), {"id": doc_id}
+        )
 
 
 def _write_chunks(

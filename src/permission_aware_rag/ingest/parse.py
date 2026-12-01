@@ -7,6 +7,10 @@ cited chunk. HTML loses its tags but keeps its block structure as blank lines.
 import re
 from html.parser import HTMLParser
 
+# Part of every document's content digest: changing how content is parsed (or adding a content
+# type) re-processes every document on the next sync.
+PARSER_VERSION = "p2"
+
 
 class UnsupportedContent(ValueError):
     """A content type parag cannot parse yet. The document is stored, with no chunks."""
@@ -27,9 +31,11 @@ class _Text(HTMLParser):
         self._skip = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in _SKIP:
+        if tag == "body":
+            self._skip = 0  # HTML5 lets </head> be left out: the body still counts
+        elif tag in _SKIP:
             self._skip += 1
-        elif tag == "br":
+        elif tag in ("br", "td", "th"):
             self.parts.append("\n")
         elif tag in _BLOCK:
             self.parts.append("\n\n")
@@ -52,9 +58,18 @@ def _html_to_text(html: str) -> str:
     return "".join(parser.parts)
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def clean(text: str) -> str:
+    """Text Postgres can store: no NUL characters, no lone surrogates (both make an INSERT fail,
+    and one such document would otherwise fail its whole sync)."""
+    return _SURROGATE.sub("\ufffd", text.replace("\x00", ""))
+
+
 def normalise(text: str) -> str:
     """One space between words, at most one blank line between paragraphs, no edge whitespace."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = clean(text).replace("\r\n", "\n").replace("\r", "\n")
     lines = [re.sub("[ \t\f\v\u00a0]+", " ", line).strip() for line in text.split("\n")]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 

@@ -84,6 +84,9 @@ the principals set for its transaction**, and sees nothing when none are set.
   parag itself is a later option.
 - **Counts.** The API returns no totals and never explains a short result: `complete: false` says
   only that fewer than k chunks came back. The CLI's "fewer than k chunks found" is for operators.
+  A short HNSW result could mean the scan gave up among chunks the reader cannot see (a hint that
+  many hidden chunks sit near the question), so `auto` redoes any short HNSW result on the exact
+  path: `complete: false` then means the reader can see fewer than k embedded chunks, nothing more.
 - **Timing.** The two query paths take different times, and the path depends on the reader's
   breadth, so response time says something about how much the reader can see (their own breadth,
   not other users' documents). The response also names the path. Accepted: it describes the
@@ -92,7 +95,14 @@ the principals set for its transaction**, and sees nothing when none are set.
   service can read it (it picks the path); the API never returns it. Stale statistics only pick a
   slower or less complete path, never a wider one.
 - **Embedding model.** Searching an index with another model would return nonsense, not leaks; it
-  is refused (503) all the same, and switching is an explicit re-embed.
+  is refused (503, checked inside the search's own transaction), and switching is an explicit
+  re-embed. An embedding run still going when a re-embed starts stops at its next batch rather
+  than writing old-model vectors. While a re-embed runs, searches see only the chunks embedded so
+  far: incomplete, never wrong or wider.
+- **Poisoned content.** A NUL byte or a broken character from a source is cleaned before storing,
+  and a document whose chunks the database still refuses is kept without chunks (counted as
+  `failed`, retried next sync): one bad document cannot stop a sync, so it cannot hold back a
+  revocation.
 - **Copied content.** If a user who may read a document pastes it somewhere else, the copy has the
   permissions of where it was pasted. Out of scope.
 - **Changes between syncs.** parag is as fresh as its last sync. A revoked share, an expired

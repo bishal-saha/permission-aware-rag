@@ -117,9 +117,15 @@ def test_a_search_that_skips_row_level_security_is_caught(
     embed_pending(ingest_engine, EMBEDDER)
 
     def wrong_engine(
-        engine: Engine, principals: Iterable[str], vector: Sequence[float], *, k: int, path: Path
+        engine: Engine,
+        principals: Iterable[str],
+        vector: Sequence[float],
+        *,
+        k: int,
+        path: Path,
+        ef_search: int,
     ) -> SearchResult:
-        return search(ingest_engine, principals, vector, k=k, path=path)
+        return search(ingest_engine, principals, vector, k=k, path=path, ef_search=ef_search)
 
     report = check(query_engine, PrincipalCache(), world.check_emails(), world.oracles(),
                    probes=PROBES, searcher=wrong_engine)  # fmt: skip

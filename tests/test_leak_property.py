@@ -110,7 +110,9 @@ class LeakMachine(RuleBasedStateMachine):
 
 
 @pytest.mark.usefixtures("clean_db")
-@pytest.mark.timeout(max(120, EXAMPLES * 3))  # about 0.4 s per sequence; allow slow runners
+# About 1 s per sequence alone, ~3 s with every core busy. PARAG_LEAK_TIMEOUT=0 turns the limit off
+# (tools/leak-test and the CI leak job do: they run thousands and have their own time limits).
+@pytest.mark.timeout(int(os.environ.get("PARAG_LEAK_TIMEOUT", max(120, EXAMPLES * 4))))
 def test_no_leaks_over_random_sequences(
     owner_engine: Engine, ingest_engine: Engine, query_engine: Engine
 ) -> None:

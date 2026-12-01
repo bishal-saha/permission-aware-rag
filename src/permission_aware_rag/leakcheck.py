@@ -25,6 +25,9 @@ from permission_aware_rag.query.search import Path, SearchResult, search
 
 PATHS: tuple[Path, ...] = ("exact", "hnsw")
 PROBE_K = 5
+# A small ef_search, so even in a small world the HNSW iterative scan has to resume past rows
+# row-level security hides (the part of pgvector that interacts with RLS).
+PROBE_EF_SEARCH = 2
 
 
 class Oracle(Protocol):
@@ -75,6 +78,7 @@ class Searcher(Protocol):
         *,
         k: int,
         path: Path,
+        ef_search: int,
     ) -> SearchResult: ...
 
 
@@ -95,7 +99,8 @@ def check(
     searcher: Searcher = search,
 ) -> CheckReport:
     """`probes`: query vectors; each is searched on BOTH paths for every person, and every hit
-    must be a document that person may open (reported with table="search")."""
+    must be a document that person may open (reported with table="search"). An exact-path search
+    that returns nothing for someone who may open documents is an over-denial."""
     universe = sorted((src, d) for src, o in oracles.items() for d in o.document_ids())
     people = sorted(people)
     leaks: list[Violation] = []
@@ -119,7 +124,13 @@ def check(
         }
         for vector in probes:
             for path in PATHS:
-                result = searcher(query_engine, principals, vector, k=PROBE_K, path=path)
+                result = searcher(query_engine, principals, vector, k=PROBE_K, path=path,
+                                  ef_search=PROBE_EF_SEARCH)  # fmt: skip
+                if path == "exact" and allowed and not result.hits:
+                    # The exact path returns min(k, visible) chunks: nothing back for someone who
+                    # may open documents means the probe proved nothing. Never pass vacuously.
+                    over.append(Violation("over-denial", email, "?", "search returned nothing",
+                                          Access.READ, "search"))  # fmt: skip
                 for hit in result.hits:
                     if (hit.source, hit.external_id) not in allowed:
                         oracle = oracles.get(hit.source)

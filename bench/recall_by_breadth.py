@@ -245,22 +245,24 @@ def main(argv: list[str] | None = None) -> int:
         if mine:
             cleanup(ingest)
         started = time.monotonic()
-        centres = build_corpus(
-            ingest, chunks=args.chunks, levels=levels, clusters=args.clusters, seed=args.seed
-        )
-        load_s = time.monotonic() - started
-        results = measure(
-            ingest,
-            query,
-            centres,
-            levels=levels,
-            queries=args.queries,
-            k=args.k,
-            seed=args.seed,
-            exact_max=settings.exact_path_max_chunks,
-        )
-        if not args.keep:
-            cleanup(ingest)
+        try:
+            centres = build_corpus(
+                ingest, chunks=args.chunks, levels=levels, clusters=args.clusters, seed=args.seed
+            )
+            load_s = time.monotonic() - started
+            results = measure(
+                ingest,
+                query,
+                centres,
+                levels=levels,
+                queries=args.queries,
+                k=args.k,
+                seed=args.seed,
+                exact_max=settings.exact_path_max_chunks,
+            )
+        finally:  # a failed run leaves no corpus behind either
+            if not args.keep:
+                cleanup(ingest)
     finally:
         ingest.dispose()
         query.dispose()

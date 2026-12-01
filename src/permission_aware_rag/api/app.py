@@ -19,9 +19,9 @@ from sqlalchemy import Engine
 
 from permission_aware_rag import __version__
 from permission_aware_rag.config import Settings
-from permission_aware_rag.doctor import make_query_engine
+from permission_aware_rag.doctor import UnsafeQueryRole, check_query_role, make_query_engine
 from permission_aware_rag.identity.cache import PrincipalCache
-from permission_aware_rag.ingest.embed import Embedder, ModelMismatch, check_model, make_embedder
+from permission_aware_rag.ingest.embed import Embedder, ModelMismatch, make_embedder
 from permission_aware_rag.principals import InvalidPrincipal, user
 from permission_aware_rag.query.search import search
 
@@ -66,6 +66,11 @@ def create_app(
             raise ValueError("PARAG_QUERY_DATABASE_URL is not set")
         query_engine = make_query_engine(settings.query_database_url)
     engine = query_engine
+    # Also for an engine handed in: it must not be able to read around row-level security.
+    with engine.connect() as conn:
+        problems = check_query_role(conn)
+    if problems:
+        raise UnsafeQueryRole(problems)
     model = embedder or make_embedder(settings.embedding_model)
     cache = PrincipalCache(settings.principal_cache_ttl_s)
     app = FastAPI(title="permission-aware-rag", version=__version__, docs_url=None,
@@ -95,17 +100,16 @@ def create_app(
     @app.post("/query", dependencies=[Depends(caller)])
     def query(body: QueryIn, email: Annotated[str, Depends(asking_user)]) -> QueryOut:
         with engine.connect() as conn:
-            try:
-                check_model(conn, model)
-            except ModelMismatch:
-                raise HTTPException(
-                    status.HTTP_503_SERVICE_UNAVAILABLE,
-                    "the index was built with another embedding model; re-embed first",
-                ) from None
             principals = cache.get(conn, email)
         vector = model.embed([body.question])[0]
-        result = search(engine, principals, vector, k=body.k,
-                        exact_max=settings.exact_path_max_chunks)  # fmt: skip
+        try:  # the model is checked inside the search's own transaction
+            result = search(engine, principals, vector, k=body.k, model=model.name,
+                            exact_max=settings.exact_path_max_chunks)  # fmt: skip
+        except ModelMismatch:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "the index was built with another embedding model; re-embed first",
+            ) from None
         return QueryOut(
             results=[
                 ResultOut(
