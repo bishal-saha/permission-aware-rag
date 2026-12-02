@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
 from permission_aware_rag import __version__, demo
+from permission_aware_rag.cli import sync as sync_cli
 from permission_aware_rag.config import Settings
 from permission_aware_rag.db import scoped
 from permission_aware_rag.doctor import (
@@ -31,6 +32,8 @@ ingest_app = typer.Typer(no_args_is_help=True, help="Ingest: embeddings.")
 app.add_typer(db_app, name="db")
 app.add_typer(ingest_app, name="ingest")
 app.add_typer(demo_app, name="demo")
+app.add_typer(sync_cli.sync_app, name="sync")
+app.command("worker")(sync_cli.worker)
 console = Console()
 
 # Questions `demo synth --check` searches for every person, on both query paths.
