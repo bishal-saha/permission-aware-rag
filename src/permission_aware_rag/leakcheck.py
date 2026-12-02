@@ -10,9 +10,17 @@ result with each source's oracle, which decides from the source's native permiss
 The invariant is no leaks. Over-denials are reported too: parag denies on purpose in documented
 cases (unlisted link shares, unverified identities), and anything else is a mapping bug that would
 make the product useless even if it is safe.
+
+Two ways for a caller to say "not yet" (the incremental leak test uses both, computed from the
+database, never from the code under test):
+- `withheld`: documents parag is hiding on purpose right now (a stale or blocked source, a grant
+  that expired and awaits its sweep). Their over-denials are reported apart, as `withheld`. A leak
+  is never excused.
+- `pending_sources`: sources with a native change the passes run so far cannot have seen yet
+  (it is caught by a pass that has not run). Their documents are not checked at all this time.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -59,6 +67,7 @@ class CheckReport:
     pairs: int
     leaks: list[Violation] = field(default_factory=list)
     over_denials: list[Violation] = field(default_factory=list)
+    withheld: list[Violation] = field(default_factory=list)  # over-denials parag means right now
 
     @property
     def ok(self) -> bool:
@@ -97,14 +106,21 @@ def check(
     include_link_shares: bool = False,
     probes: Sequence[Sequence[float]] = (),
     searcher: Searcher = search,
+    withheld: Collection[tuple[str, str]] = (),
+    pending_sources: Collection[str] = (),
 ) -> CheckReport:
     """`probes`: query vectors; each is searched on BOTH paths for every person, and every hit
     must be a document that person may open (reported with table="search"). An exact-path search
     that returns nothing for someone who may open documents is an over-denial."""
-    universe = sorted((src, d) for src, o in oracles.items() for d in o.document_ids())
+    pending = set(pending_sources)
+    universe = sorted(
+        (src, d) for src, o in oracles.items() if src not in pending for d in o.document_ids()
+    )
+    excused = set(withheld)
     people = sorted(people)
     leaks: list[Violation] = []
     over: list[Violation] = []
+    held: list[Violation] = []
     for email in people:
         with query_engine.connect() as conn:
             principals = cache.get(conn, email)
@@ -114,9 +130,12 @@ def check(
         # A chunk whose document this person cannot see is reported under its document id: the
         # query role cannot read that document row to name it.
         seen: dict[Table, set[tuple[str, str]]] = {
-            "documents": set(docs.values()),
-            "chunks": {docs.get(i, ("?", f"document {i}")) for i in chunk_doc_ids},
-        }
+            "documents": {p for p in docs.values() if p[0] not in pending},
+            "chunks": {
+                p for i in chunk_doc_ids
+                if (p := docs.get(i, ("?", f"document {i}")))[0] not in pending
+            },
+        }  # fmt: skip
         allowed = {
             (src, d)
             for src, d in universe
@@ -126,12 +145,14 @@ def check(
             for path in PATHS:
                 result = searcher(query_engine, principals, vector, k=PROBE_K, path=path,
                                   ef_search=PROBE_EF_SEARCH)  # fmt: skip
-                if path == "exact" and allowed and not result.hits:
+                if path == "exact" and allowed - excused and not result.hits:
                     # The exact path returns min(k, visible) chunks: nothing back for someone who
                     # may open documents means the probe proved nothing. Never pass vacuously.
                     over.append(Violation("over-denial", email, "?", "search returned nothing",
                                           Access.READ, "search"))  # fmt: skip
                 for hit in result.hits:
+                    if hit.source in pending:
+                        continue
                     if (hit.source, hit.external_id) not in allowed:
                         oracle = oracles.get(hit.source)
                         access = oracle.can_read(email, hit.external_id) if oracle else Access.NONE
@@ -148,5 +169,6 @@ def check(
                 if table == "chunks" and (src, d) not in seen["documents"]:
                     continue  # already reported once, for documents
                 access = oracles[src].can_read(email, d)
-                over.append(Violation("over-denial", email, src, d, access, table))
-    return CheckReport(len(people), len(universe), len(people) * len(universe), leaks, over)
+                v = Violation("over-denial", email, src, d, access, table)
+                (held if (src, d) in excused else over).append(v)
+    return CheckReport(len(people), len(universe), len(people) * len(universe), leaks, over, held)

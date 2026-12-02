@@ -60,3 +60,44 @@ def test_migration_down_and_up_again(dsns: Dsns, owner_engine: Engine) -> None:
         eng.dispose()
     migrate.upgrade(dsns.owner)
     assert "chunks" in inspect(owner_engine).get_table_names(schema=SCHEMA)
+
+
+def test_0004_backfills_existing_chunks(dsns: Dsns, owner_engine: Engine) -> None:
+    """Upgrading a database that already holds documents: every chunk gets its document's source,
+    and both tables stay forced."""
+    owner_engine.dispose()
+    migrate.downgrade(dsns.owner, "0003")
+    ingest = create_engine(dsns.ingest, poolclass=NullPool)
+    try:
+        with ingest.begin() as conn:
+            conn.execute(text("INSERT INTO parag.sources (name) VALUES ('gdrive')"))
+            doc = conn.execute(
+                text(
+                    "INSERT INTO parag.documents (source, external_id, title, acl_principals) "
+                    "VALUES ('gdrive', 'd1', 'D', '{user:a@x.example}') RETURNING id"
+                )
+            ).scalar_one()
+            conn.execute(
+                text(
+                    "INSERT INTO parag.chunks (document_id, ordinal, text, acl_principals) "
+                    "VALUES (:d, 0, 'one', '{}'), (:d, 1, 'two', '{}')"
+                ),
+                {"d": doc},
+            )
+        migrate.upgrade(dsns.owner)
+        with ingest.begin() as conn:
+            rows = conn.execute(text("SELECT source FROM parag.chunks ORDER BY ordinal")).all()
+            assert [r.source for r in rows] == ["gdrive", "gdrive"]
+            conn.execute(text("DELETE FROM parag.documents"))  # (chunks cascade)
+            conn.execute(text("DELETE FROM parag.sources"))
+    finally:
+        ingest.dispose()
+    with owner_engine.connect() as conn:
+        forced = conn.execute(
+            text(
+                "SELECT bool_and(relforcerowsecurity) FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'parag' AND relname IN ('documents', 'chunks')"
+            )
+        ).scalar_one()
+    assert forced

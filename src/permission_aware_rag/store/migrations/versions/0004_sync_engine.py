@@ -66,10 +66,13 @@ CREATE TRIGGER documents_acl_to_chunks
   EXECUTE FUNCTION parag.document_acl_to_chunks();
 
 -- Backfill the copies. FORCE hides every row from the owner too, so lift it for this
--- transaction only (DDL is transactional: nobody sees the table unforced).
+-- transaction only (DDL is transactional: nobody sees the tables unforced). Both tables: the
+-- trigger that fills a chunk reads its document.
+ALTER TABLE parag.documents NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE parag.chunks NO FORCE ROW LEVEL SECURITY;
 UPDATE parag.chunks SET ordinal = ordinal;  -- the BEFORE trigger fills source and expiry
 ALTER TABLE parag.chunks FORCE ROW LEVEL SECURITY;
+ALTER TABLE parag.documents FORCE ROW LEVEL SECURITY;
 ALTER TABLE parag.chunks ALTER COLUMN source SET NOT NULL;
 
 CREATE TABLE parag.sync_state (

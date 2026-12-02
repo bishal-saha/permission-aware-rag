@@ -187,9 +187,10 @@ class FakeConfluence:
     def mutate(self, rng: random.Random) -> str:
         return self.mutate_caught(rng)[0]
 
-    def mutate_caught(self, rng: random.Random) -> tuple[str, Catch]:
-        """One random native change: its description and what catches it."""
-        choice = rng.randrange(len(self.CATCHES))
+    def mutate_caught(self, rng: random.Random, choice: int | None = None) -> tuple[str, Catch]:
+        """One random native change: its description and what catches it. `choice` picks the
+        kind of change (modulo the number of kinds); by default `rng` does."""
+        choice = rng.randrange(len(self.CATCHES)) if choice is None else choice % len(self.CATCHES)
         description = self._mutate(choice, rng)
         return description, ("none" if description == "noop" else self.CATCHES[choice])
 

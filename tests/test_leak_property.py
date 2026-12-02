@@ -33,6 +33,7 @@ from permission_aware_rag.connectors.fake.world import World, kestrel_world, syn
 from permission_aware_rag.identity.cache import PrincipalCache
 from permission_aware_rag.ingest.embed import HashEmbedder, embed_pending
 from permission_aware_rag.leakcheck import check
+from permission_aware_rag.sync import freshness
 
 EXAMPLES = int(os.environ.get("PARAG_LEAK_EXAMPLES", "100"))
 EMBEDDER = HashEmbedder()
@@ -58,6 +59,8 @@ class LeakMachine(RuleBasedStateMachine):
 
     def _sync(self) -> None:
         assert self.world is not None
+        with self.owner.begin() as conn:  # the database judges expiry by the Drive's clock
+            freshness.freeze_clock(conn, self.world.drive.now)
         with self.ingest.begin() as conn:
             sync_world(conn, self.world, include_link_shares=self.include_link_shares)
         embed_pending(self.ingest, EMBEDDER)  # so the probes below really search
