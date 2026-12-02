@@ -143,4 +143,6 @@ The whole run took 28 s.
   collaborator change. The same holds for an unverified account, found by the identity poll.
 - **What the fail-closed bound means:** if the worker dies, nothing stays readable longer than the
   bound; the source disappears from results instead. `parag sync status` and `parag db doctor`
-  say so.
+  say so. The `changes` bounds assume the event is delivered: an event a real source loses, or
+  delivers later than the connector's declared `feed_lag`, is caught by the reconcile, whose bound
+  (3 h by default) is then the one that holds.

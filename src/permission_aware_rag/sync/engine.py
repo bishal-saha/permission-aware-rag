@@ -22,9 +22,15 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
-from permission_aware_rag.connectors.base import ChangeKind, Connector, ConnectorError
+from permission_aware_rag.connectors.base import (
+    ChangeKind,
+    Connector,
+    ConnectorError,
+    DocumentGone,
+    DocumentMeta,
+)
 from permission_aware_rag.identity.graph import add_source
 from permission_aware_rag.sync import freshness
 from permission_aware_rag.sync.apply import (
@@ -85,9 +91,62 @@ def _report(source: str, counts: Counts, **flags: bool) -> SyncReport:
 
 
 def _start(conn: Connection, source: str, policy: SyncPolicy) -> None:
+    # The pass reads stored state after taking the lock; under REPEATABLE READ or SERIALIZABLE its
+    # snapshot would predate the lock, and a pass could act on what another one already changed.
+    level = conn.execute(text("SHOW transaction_isolation")).scalar_one()
+    if level != "read committed":
+        raise RuntimeError(f"sync passes need READ COMMITTED, not {level}")
     lock_source(conn, source)
     add_source(conn, source)
     freshness.ensure_state(conn, source, policy.max_age)
+
+
+def mapping_key(connector: Connector) -> str:
+    return str(getattr(connector, "mapping_key", ""))
+
+
+def _mapping_changed(conn: Connection, connector: Connector) -> bool:
+    """True when the connector's mapping settings differ from the ones the last reconcile used.
+    Then the reconcile is un-vouched (the source is hidden) until a reconcile applies them."""
+    row = conn.execute(
+        text(
+            "SELECT mapping_key, fresh_as_of FROM parag.sync_state "
+            "WHERE source = :s AND kind = 'reconcile'"
+        ),
+        {"s": connector.source},
+    ).first()
+    if row is None or (row.mapping_key or "") == mapping_key(connector):
+        return False
+    if row.fresh_as_of is None:
+        return True  # already un-vouched (or never reconciled): still waiting for a reconcile
+    conn.execute(
+        text(
+            "UPDATE parag.sync_state SET fresh_as_of = NULL, "
+            "last_error = 'connector mapping changed: reconcile needed' "
+            "WHERE source = :s AND kind = 'reconcile'"
+        ),
+        {"s": connector.source},
+    )
+    return True
+
+
+def _try_apply(
+    conn: Connection,
+    connector: Connector,
+    meta: DocumentMeta,
+    row: Any | None,
+    emails: dict[str, str],
+    counts: Counts,
+    *,
+    read_content: bool,
+) -> bool:
+    """apply_document, or False when the document vanished meanwhile (DocumentGone is raised
+    before anything is written for it)."""
+    try:
+        apply_document(conn, connector, meta, row, emails, counts, read_content=read_content)
+    except DocumentGone:
+        return False
+    return True
 
 
 def _delete(
@@ -127,10 +186,10 @@ def _acl_pass(
     gone: list[int] = []
     for external_id, row in stored.items():
         meta = connector.fetch_meta(external_id)
-        if meta is None:
+        if meta is None or not _try_apply(
+            conn, connector, meta, row, emails, counts, read_content=False
+        ):
             gone.append(row.id)
-            continue
-        apply_document(conn, connector, meta, row, emails, counts, read_content=False)
     _delete(conn, connector.source, gone, len(stored), policy, counts)
 
 
@@ -166,6 +225,8 @@ def sync_identity(
 ) -> SyncReport:
     source = connector.source
     _start(conn, source, policy)
+    if _mapping_changed(conn, connector):
+        return SyncReport(source=source, needs_reconcile=True)
     started = freshness.clock(conn)
     counts = Counts()
     _, changed = _identity(conn, connector, counts, policy, force_acl_pass=force_acl_pass)
@@ -178,7 +239,10 @@ def sync_changes(
 ) -> SyncReport:
     source = connector.source
     _start(conn, source, policy)
-    started = freshness.clock(conn)
+    if _mapping_changed(conn, connector):
+        return SyncReport(source=source, needs_reconcile=True)
+    # Vouch only for what the feed can already show: its start, minus how far the feed may lag.
+    started = freshness.clock(conn) - getattr(connector, "feed_lag", timedelta(0))
     since = freshness.cursor(conn, source)
     if since is None:  # never reconciled: there is nothing to resume from
         return SyncReport(source=source, needs_reconcile=True)
@@ -213,12 +277,12 @@ def sync_changes(
             raise ConnectorError(f"{source} sent an unknown change kind {kind!r}")
         meta = connector.fetch_meta(external_id)
         row = stored.get(external_id)
-        if meta is None:
+        read = kind is ChangeKind.DOCUMENT
+        if meta is None or not _try_apply(
+            conn, connector, meta, row, emails, counts, read_content=read
+        ):
             if row is not None:
                 gone.append(row.id)
-            continue
-        apply_document(conn, connector, meta, row, emails, counts,
-                       read_content=kind is ChangeKind.DOCUMENT)  # fmt: skip
     if gone:
         total = len(stored_documents(conn, source))
         _delete(conn, source, gone, total, policy, counts)
@@ -243,16 +307,24 @@ def reconcile(
     )
 
     stored = stored_documents(conn, source)
-    seen: set[str] = set()
+    listed: set[str] = set()
+    seen: set[str] = set()  # listed, and still there when read
     for meta in connector.list_documents():
-        if meta.external_id in seen:
+        if meta.external_id in listed:
             raise ConnectorError(f"{source} listed document {meta.external_id!r} twice")
-        seen.add(meta.external_id)
-        apply_document(conn, connector, meta, stored.get(meta.external_id), emails, counts,
-                       read_content=True)  # fmt: skip
+        listed.add(meta.external_id)
+        row = stored.get(meta.external_id)
+        if _try_apply(conn, connector, meta, row, emails, counts, read_content=True):
+            seen.add(meta.external_id)
     gone = [row.id for external_id, row in stored.items() if external_id not in seen]
     _delete(conn, source, gone, len(stored), policy, counts, allow_mass_delete=allow_mass_delete)
     if not counts.get("held_deletes"):
         freshness.unblock(conn, source)
     freshness.vouch(conn, source, freshness.KINDS, started, cursor=start_cursor)
+    conn.execute(
+        text(
+            "UPDATE parag.sync_state SET mapping_key = :k WHERE source = :s AND kind = 'reconcile'"
+        ),
+        {"k": mapping_key(connector), "s": source},
+    )
     return _report(source, counts, identity_changed=identity_changed)

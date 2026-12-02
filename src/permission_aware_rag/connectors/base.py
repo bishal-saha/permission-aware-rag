@@ -26,6 +26,12 @@ class ConnectorError(Exception):
     """A connector handed the sync something it must not write. The sync rolls back."""
 
 
+class DocumentGone(LookupError):
+    """Raised by fetch_acl / fetch_content when the document disappeared after it was listed or
+    named by a feed: the pass treats it as deleted instead of failing (a busy source would otherwise
+    fail every reconcile)."""
+
+
 @dataclass(frozen=True, slots=True)
 class DocumentMeta:
     external_id: str
@@ -118,6 +124,14 @@ class Connector(Protocol):
     def changes(self, since: str | None) -> ChangeBatch:
         """Changes after `since`. With None: no changes, just the current cursor (to start from)."""
         ...
+
+    # Optional, read with getattr (defaults in sync/engine.py):
+    #   mapping_key: str        the connector's mapping settings (e.g. "link_shares=False"). A pass
+    #                           that sees a key different from the last reconcile's hides the source
+    #                           until a reconcile has applied the new mapping to every document.
+    #   feed_lag: timedelta     how far behind real time the change feed may run. A changes pass
+    #                           vouches for its start minus this, never for changes the feed may not
+    #                           show yet.
 
     @property
     def acl_depends_on_identity(self) -> bool:

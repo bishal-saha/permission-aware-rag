@@ -52,10 +52,15 @@ memberships → documents, ACL first, then content → deletions):
 
 **Events are hints.** A pass never trusts an event's payload: it reads the document back, so events
 are idempotent and may arrive in any order, and a deleted document is one whose `fetch_meta` is
-`None`.
+`None` (or whose `fetch_acl` / `fetch_content` raises `DocumentGone` mid-pass).
+
+**Mapping changes.** A reconcile records the connector's mapping settings (`mapping_key`); a pass
+that finds different ones un-vouches the reconcile, so the source stays hidden until a reconcile
+has applied them everywhere. Passes run under READ COMMITTED (they refuse anything else).
 
 **Freshness and fail-closed hiding.** Each successful pass vouches for its kind in `sync_state`
-with the database clock at its **start** (`fresh_as_of`). Row-level security hides a source when
+(a reconcile for all three) with the database clock at its **start** (`fresh_as_of`; a `changes`
+pass subtracts the connector's declared `feed_lag`). Row-level security hides a source when
 any of its three kinds is missing or older than its `max_age` (defaults: changes 15 min, identity
 30 min, reconcile 3 h; `parag sync limits` per source), and when the mass-delete guard has blocked
 it. A failed pass vouches for nothing and records `last_error`. `parag sync status` shows it all.
@@ -73,8 +78,9 @@ included. Only a reconcile clears it: one that sees the documents again, or one 
 **Jobs** (`jobs/`): a `Job(kind, source)` runs through `run_job`; `InlineQueue` runs it at once
 (tests, `parag sync run`), `ProcrastinateQueue` defers it to `parag worker`, whose queue lives in
 the `parag_jobs` schema. A queueing lock keeps at most one waiting job per (kind, source); the
-per-source advisory lock keeps two passes of a source from overlapping. An incomplete feed (history
-lost) queues a reconcile.
+per-source advisory lock keeps two passes of a source from overlapping. The worker runs one slot
+per source plus one, so a long reconcile does not starve the other sources. An incomplete feed
+(history lost) queues a reconcile.
 
 ## Ingest
 

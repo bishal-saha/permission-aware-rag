@@ -122,3 +122,8 @@ checked in the real-source phase:
 - **Confluence:** archived and trashed pages and deactivated accounts are not modelled (phase 7).
 - **GitHub:** base permissions above `read`, internal repos and pending invitations are not
   modelled; whether a removed org member keeps a direct collaborator grant is confirmed in phase 5.
+  Repository renames, transfers and deletions and team deletions are not modelled in the feed
+  either; repo-level events expand to the repo's current files only.
+- **Drive folder deletion:** the fake reports every file below a deleted folder. If the real feed
+  reports only the trashed folder, the files below cannot be found from it once it is gone; the
+  real connector must keep the folder tree (or re-read the whole source) when a folder vanishes.

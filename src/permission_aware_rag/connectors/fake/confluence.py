@@ -25,6 +25,7 @@ from permission_aware_rag.connectors.base import (
     Acl,
     Change,
     ChangeBatch,
+    DocumentGone,
     DocumentMeta,
     IdentityLink,
     PrincipalSnapshot,
@@ -305,8 +306,14 @@ class ConfluenceConnector:
         entries, cursor, complete = self.c.log.since(since)
         return batch([Change(kind, page) for kind, page in entries], cursor, complete)
 
+    def _page(self, external_id: str) -> Page:
+        page = self.c.pages.get(external_id)
+        if page is None:
+            raise DocumentGone(external_id)
+        return page
+
     def fetch_content(self, external_id: str) -> str:
-        return self.c.pages[external_id].content
+        return self._page(external_id).content
 
     def _members(self, refs: frozenset[Ref] | set[Ref]) -> set[str]:
         """Every account id a set of refs covers."""
@@ -316,7 +323,7 @@ class ConfluenceConnector:
         return out
 
     def fetch_acl(self, external_id: str) -> Acl:
-        page = self.c.pages[external_id]
+        page = self._page(external_id)
         space_read = self.c.spaces[page.space].read
         # Walked here, not with the fake's helpers: the oracle and the mapping share no code.
         restrictions: list[frozenset[Ref]] = []

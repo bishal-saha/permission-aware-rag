@@ -77,13 +77,21 @@ the principals set for its transaction**, and sees nothing when none are set.
 13. **Expiry at the moment.** A grant with an expiry (Drive) stops counting at that moment, by the
    database clock, without waiting for a sync: the document is hidden until a pass recomputes its
    ACL.
-14. **Only the owner can move the clock.** `parag.clock()` is `now()` unless `parag.sync_clock` is
-   frozen (tests and benches). The query and ingest roles can read it, never write it; `parag db
-   doctor` reports a frozen clock.
+14. **Only the owner can move the clock.** `parag.clock()` is the statement's time unless
+   `parag.sync_clock` is frozen (tests and benches). The query and ingest roles can read it, never
+   write it; `parag db doctor` reports a frozen clock. (The ingest role can still write freshness
+   rows, limits and blocks, which has the same effect on staleness. It is trusted to write every
+   ACL anyway; the clock rule keeps a frozen clock from being an accident outside the owner.)
 15. **The mass-delete guard fails closed.** A pass that would delete too much holds the deletes and
    hides the source (it keeps applying everything else, revocations included); deleted documents
-   are never readable meanwhile. Only a reconcile that sees the documents again, or an operator's
-   `--allow-mass-delete`, clears it.
+   are never readable meanwhile. Only a reconcile clears it: one whose deletions no longer trip the
+   guard (the documents came back, or the source grew), or an operator's `--allow-mass-delete`.
+18. **A changed connector mapping is applied everywhere before anything is shown.** Each reconcile
+   records the connector's mapping settings (`mapping_key`, e.g. Drive's `include_link_shares`).
+   A later pass that finds different settings un-vouches the reconcile, which hides the source
+   until a reconcile has applied the new mapping to every document.
+19. **A lagging feed vouches for less.** A connector can declare how far its feed may run behind
+   (`feed_lag`); a `changes` pass vouches for its start minus that.
 16. **Jobs run as the ingest role.** `parag worker` and `parag sync` refuse the owner and
    superusers. The job queue (`parag_jobs`) is reachable by the ingest role only.
 17. **The incremental leak test** (`tests/test_leak_incremental.py`, CI job `leak`, machine
@@ -148,8 +156,10 @@ the principals set for its transaction**, and sees nothing when none are set.
   expired grants and stale sources. Only the owner role can, and the owner can change policies
   anyway; the doctor reports it.
 - **Change feeds are taken on trust for completeness, not content.** A source whose feed silently
-  drops a revocation is covered only by the reconcile (and its staleness limit). The fakes report
-  exactly what the real APIs document; phases 5–7 check that against the real ones.
+  drops a revocation (a lost webhook, a lag longer than the declared `feed_lag`) is covered only by
+  the reconcile and its staleness limit: for a lost event the real bound is the reconcile's
+  `max_age` (3 h by default), not the change feed's. The fakes report exactly what the real APIs
+  document; phases 5–7 measure the real feeds' lag and loss.
 - **The oracle is only as good as the fake.** The leak test proves that the mapping agrees with
   the fake sources' models of Drive, Confluence and GitHub. Where a model is wrong about the real
   source, both can agree and still be wrong. Real-source runs (phases 5–7) check the models; rules

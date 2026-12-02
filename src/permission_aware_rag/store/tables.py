@@ -125,6 +125,7 @@ sync_state = Table(
     Column("max_age", Interval, nullable=False),
     Column("last_run_at", DateTime(timezone=True)),
     Column("last_error", Text),
+    Column("mapping_key", Text),  # the connector mapping the last reconcile used (kind reconcile)
 )
 
 sync_block = Table(

@@ -29,6 +29,7 @@ from permission_aware_rag.connectors.base import (
     Acl,
     Change,
     ChangeBatch,
+    DocumentGone,
     DocumentMeta,
     IdentityLink,
     PrincipalSnapshot,
@@ -358,11 +359,17 @@ class GitHubConnector:
         return batch(out, cursor, complete)
 
     def fetch_content(self, external_id: str) -> str:
-        repo, _, path = external_id.partition("/")
-        return self.gh.repos[repo].files[path]
+        found = self.gh._split(external_id)
+        if found is None:
+            raise DocumentGone(external_id)
+        repo, path = found
+        return repo.files[path]
 
     def fetch_acl(self, external_id: str) -> Acl:
-        repo = self.gh.repos[external_id.partition("/")[0]]
+        found = self.gh._split(external_id)
+        if found is None:
+            raise DocumentGone(external_id)
+        repo = found[0]
         if repo.visibility == "public":
             return Acl(principals=frozenset({f"public:{SOURCE}"}))
         if repo.visibility == "private":

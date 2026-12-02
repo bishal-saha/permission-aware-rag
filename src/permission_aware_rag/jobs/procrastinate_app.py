@@ -62,6 +62,13 @@ class ParagJobs:
         return ProcrastinateQueue(self.app)
 
     def run_worker(self, *, wait: bool = True, **kwargs: Any) -> None:
+        # One slot per source plus one for the embed job, so a long reconcile of one source does
+        # not starve the others' passes (they would go stale and be hidden). Two passes of the
+        # same source still never overlap: the queueing lock and the engine's advisory lock.
+        # A one-shot run (wait=False) stays single-slot: it must drain everything queued,
+        # including what the tick queues while it runs, before it exits.
+        sources = len(self.runtime.connectors) if self.runtime is not None else 1
+        kwargs.setdefault("concurrency", sources + 1 if wait else 1)
         self.app.run_worker(queues=["parag"], wait=wait, install_signal_handlers=wait, **kwargs)
 
 

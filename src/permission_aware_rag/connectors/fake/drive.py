@@ -28,6 +28,7 @@ from permission_aware_rag.connectors.base import (
     Change,
     ChangeBatch,
     ChangeKind,
+    DocumentGone,
     DocumentMeta,
     IdentityLink,
     PrincipalSnapshot,
@@ -405,10 +406,21 @@ class DriveConnector:
                         below.append(item.id)
         return sorted(below)
 
+    @property
+    def mapping_key(self) -> str:
+        return f"include_link_shares={self.include_link_shares}"
+
+    def _item(self, external_id: str) -> DriveItem:
+        item = self.drive.items.get(external_id)
+        if item is None or item.is_folder:
+            raise DocumentGone(external_id)
+        return item
+
     def fetch_content(self, external_id: str) -> str:
-        return self.drive.items[external_id].content
+        return self._item(external_id).content
 
     def fetch_acl(self, external_id: str) -> Acl:
+        self._item(external_id)
         principals, valid_until = self._effective(external_id)
         return Acl(principals=principals, valid_until=valid_until)
 

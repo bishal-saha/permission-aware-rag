@@ -17,7 +17,10 @@ database, never from the code under test):
   that expired and awaits its sweep). Their over-denials are reported apart, as `withheld`. A leak
   is never excused.
 - `pending_sources`: sources with a native change the passes run so far cannot have seen yet
-  (it is caught by a pass that has not run). Their documents are not checked at all this time.
+  (it is caught by a pass that has not run). Their over-denials are not checked this time. Their
+  leaks still are: a document returned must be allowed now, or have been allowed to that person
+  at some moment since the source last owed nothing (`recently_allowed`, (email, source, id)):
+  parag may lag a change it cannot see yet, never invent access.
 """
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -108,15 +111,18 @@ def check(
     searcher: Searcher = search,
     withheld: Collection[tuple[str, str]] = (),
     pending_sources: Collection[str] = (),
+    recently_allowed: Collection[tuple[str, str, str]] = (),
 ) -> CheckReport:
     """`probes`: query vectors; each is searched on BOTH paths for every person, and every hit
     must be a document that person may open (reported with table="search"). An exact-path search
     that returns nothing for someone who may open documents is an over-denial."""
     pending = set(pending_sources)
-    universe = sorted(
-        (src, d) for src, o in oracles.items() if src not in pending for d in o.document_ids()
-    )
+    universe = sorted((src, d) for src, o in oracles.items() for d in o.document_ids())
     excused = set(withheld)
+    lagging: dict[str, set[tuple[str, str]]] = {}
+    for e, src, d in recently_allowed:
+        if src in pending:
+            lagging.setdefault(e, set()).add((src, d))
     people = sorted(people)
     leaks: list[Violation] = []
     over: list[Violation] = []
@@ -130,30 +136,27 @@ def check(
         # A chunk whose document this person cannot see is reported under its document id: the
         # query role cannot read that document row to name it.
         seen: dict[Table, set[tuple[str, str]]] = {
-            "documents": {p for p in docs.values() if p[0] not in pending},
-            "chunks": {
-                p for i in chunk_doc_ids
-                if (p := docs.get(i, ("?", f"document {i}")))[0] not in pending
-            },
-        }  # fmt: skip
+            "documents": set(docs.values()),
+            "chunks": {docs.get(i, ("?", f"document {i}")) for i in chunk_doc_ids},
+        }
         allowed = {
             (src, d)
             for src, d in universe
             if must_return(oracles[src].can_read(email, d), include_link_shares=include_link_shares)
         }
+        may_see = allowed | lagging.get(email, set())  # a leak is anything outside this
+        settled = {(src, d) for src, d in allowed - excused if src not in pending}
         for vector in probes:
             for path in PATHS:
                 result = searcher(query_engine, principals, vector, k=PROBE_K, path=path,
                                   ef_search=PROBE_EF_SEARCH)  # fmt: skip
-                if path == "exact" and allowed - excused and not result.hits:
+                if path == "exact" and settled and not result.hits:
                     # The exact path returns min(k, visible) chunks: nothing back for someone who
                     # may open documents means the probe proved nothing. Never pass vacuously.
                     over.append(Violation("over-denial", email, "?", "search returned nothing",
                                           Access.READ, "search"))  # fmt: skip
                 for hit in result.hits:
-                    if hit.source in pending:
-                        continue
-                    if (hit.source, hit.external_id) not in allowed:
+                    if (hit.source, hit.external_id) not in may_see:
                         oracle = oracles.get(hit.source)
                         access = oracle.can_read(email, hit.external_id) if oracle else Access.NONE
                         leaks.append(
@@ -161,11 +164,13 @@ def check(
                         )
         for table in TABLES:
             visible = seen[table]
-            for src, d in sorted(visible - allowed):
+            for src, d in sorted(visible - may_see):
                 oracle = oracles.get(src)
                 access = oracle.can_read(email, d) if oracle is not None else Access.NONE
                 leaks.append(Violation("leak", email, src, d, access, table))
             for src, d in sorted(allowed - visible):
+                if src in pending:
+                    continue  # a change parag cannot have seen yet may still be on its way
                 if table == "chunks" and (src, d) not in seen["documents"]:
                     continue  # already reported once, for documents
                 access = oracles[src].can_read(email, d)

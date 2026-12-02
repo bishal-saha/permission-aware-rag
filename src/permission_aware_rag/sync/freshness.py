@@ -67,9 +67,20 @@ def vouch(
     )
 
 
-def record_error(conn: Connection, source: str, kind: Kind, error: str) -> None:
-    """A failed pass: it vouches for nothing; the error is kept for `parag sync status`."""
-    ensure_state(conn, source)
+def record_error(
+    conn: Connection,
+    source: str,
+    kind: Kind,
+    error: str,
+    max_age: Mapping[Kind, timedelta] = DEFAULT_MAX_AGE,
+) -> None:
+    """A failed pass: it vouches for nothing; the error is kept for `parag sync status`. The failed
+    pass's own transaction rolled back, possibly with the source's first rows, so they are made
+    here (with the caller's limits, not the defaults)."""
+    from permission_aware_rag.identity.graph import add_source
+
+    add_source(conn, source)
+    ensure_state(conn, source, max_age)
     conn.execute(
         text(
             "UPDATE parag.sync_state SET last_run_at = parag.clock(), last_error = :error "

@@ -79,12 +79,19 @@ def run_job(job: Job, rt: Runtime, queue: JobQueue | None = None) -> SyncReport 
         with rt.ingest.begin() as conn:
             report = run(conn, connector, policy=rt.policy)
     except Exception as exc:
-        with rt.ingest.begin() as conn:
-            freshness.record_error(conn, source, kind, f"{type(exc).__name__}: {exc}")
+        try:
+            with rt.ingest.begin() as conn:
+                freshness.record_error(
+                    conn, source, kind, f"{type(exc).__name__}: {exc}", rt.policy.max_age
+                )
+        except Exception as record_exc:  # never let the bookkeeping hide the real failure
+            exc.add_note(f"(recording this error failed too: {record_exc!r})")
         raise
     if report.needs_reconcile:
         with rt.ingest.begin() as conn:
-            freshness.record_error(conn, source, kind, "feed cannot say: reconcile queued")
+            freshness.record_error(
+                conn, source, kind, "feed cannot say: reconcile queued", rt.policy.max_age
+            )
         if queue is not None:
             queue.enqueue(Job("reconcile", source))
     return report

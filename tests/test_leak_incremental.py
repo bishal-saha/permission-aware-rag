@@ -40,6 +40,7 @@ from hypothesis.stateful import (
 from sqlalchemy import Engine, text
 
 from permission_aware_rag.connectors.base import Connector
+from permission_aware_rag.connectors.fake.access import must_return
 from permission_aware_rag.connectors.fake.feed import Catch
 from permission_aware_rag.connectors.fake.world import World, kestrel_world
 from permission_aware_rag.identity.cache import PrincipalCache
@@ -54,7 +55,8 @@ QUESTIONS = EMBEDDER.embed(
     ["budget forecast and salaries", "refund approval policy", "architecture of checkout"]
 )
 STEPS = 20
-CHOICES = st.integers(0, 11)  # the kinds of native change (taken modulo each fake's count)
+# The kinds of native change, taken modulo each fake's count (Drive has 13, the most).
+CHOICES = st.integers(0, 12)
 FAKES = {"gdrive": "drive", "confluence": "confluence", "github": "github"}
 SOURCES = sorted(FAKES)
 # Long enough that the frozen clock (up to 72 h a step) never makes a source stale: staleness
@@ -79,6 +81,9 @@ class IncrementalLeakMachine(RuleBasedStateMachine):
         self.cache = PrincipalCache()
         self.log: list[str] = []
         self.owes: dict[str, set[Catch]] = {s: set() for s in SOURCES}
+        # For a source that owes a pass: every (email, source, id) its oracle allowed at any moment
+        # since it last owed nothing. parag may still show those (it lags); anything else is a leak.
+        self.recently_allowed: set[tuple[str, str, str]] = set()
 
     # ---- helpers -------------------------------------------------------------------------
 
@@ -101,6 +106,7 @@ class IncrementalLeakMachine(RuleBasedStateMachine):
             self.owes[source].clear()
         elif not report.needs_reconcile:
             self.owes[source].discard(name)  # type: ignore[arg-type]
+        self._forget_settled()
         flag = " (needs reconcile)" if report.needs_reconcile else ""
         self.log.append(f"{name} {source}{flag}")
 
@@ -129,9 +135,27 @@ class IncrementalLeakMachine(RuleBasedStateMachine):
     # Hypothesis picks rules about evenly, so the common things get several rules (native changes,
     # settling) and the disruptive ones fire only on one draw in four.
 
+    def _allowed_now(self, source: str) -> set[tuple[str, str, str]]:
+        assert self.world is not None
+        oracle = self.world.oracles()[source]
+        return {
+            (e, source, d)
+            for e in self.world.check_emails()
+            for d in oracle.document_ids()
+            if must_return(oracle.can_read(e, d), include_link_shares=self.include_link_shares)
+        }
+
+    def _remember(self, source: str) -> None:
+        """Before a change: what the source allows now may stay visible until it is caught."""
+        self.recently_allowed |= self._allowed_now(source)
+
+    def _forget_settled(self) -> None:
+        self.recently_allowed = {t for t in self.recently_allowed if self.owes[t[1]]}
+
     def _native_change(self, source: str, choice: int, rng_seed: int) -> None:
         assert self.world is not None
         fake = getattr(self.world, FAKES[source])
+        self._remember(source)
         # Hypothesis draws the KIND of change itself: it explores a small integer range evenly,
         # whereas the seeds it favours (0, 1, 2**32 …) would replay the same few changes.
         description, catch = fake.mutate_caught(random.Random(rng_seed), choice)
@@ -185,6 +209,7 @@ class IncrementalLeakMachine(RuleBasedStateMachine):
         if go != 3:  # (not 0: Hypothesis tries the smallest values first)
             return
         assert self.world is not None
+        self._remember("gdrive")  # (expiry needs no pass, but a pending Drive change may)
         self.world.drive.advance(timedelta(hours=hours))
         self._mirror_clock()
         self.log.append(f"clock +{hours}h")
@@ -201,6 +226,7 @@ class IncrementalLeakMachine(RuleBasedStateMachine):
     def toggle_link_shares(self, go: int) -> None:
         if go != 3:  # (not 0: Hypothesis tries the smallest values first)
             return
+        self._remember("gdrive")
         self.include_link_shares = not self.include_link_shares
         self.owes["gdrive"].add("reconcile")  # a mapping change: no source event reports it
         self.log.append(f"config include_link_shares={self.include_link_shares}")
@@ -225,6 +251,7 @@ class IncrementalLeakMachine(RuleBasedStateMachine):
             probes=[QUESTIONS[len(self.log) % len(QUESTIONS)]],
             withheld=withheld,
             pending_sources=pending,
+            recently_allowed=self.recently_allowed,
         )
         problems = [str(v) for v in [*report.leaks, *report.over_denials][:20]]
         owed = {s: sorted(o) for s, o in self.owes.items() if o}
