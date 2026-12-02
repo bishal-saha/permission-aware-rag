@@ -1,7 +1,7 @@
-# Threat model (phase 3 draft)
+# Threat model (phase 4 draft)
 
-This grows with the project. Phases 1–3 cover the database layer, the sync, the fake sources,
-ingest and the query API.
+This grows with the project. Phases 1–4 cover the database layer, the sync engine, the fake
+sources, ingest, the query API and background jobs.
 
 ## The invariant
 
@@ -21,7 +21,10 @@ the principals set for its transaction**, and sees nothing when none are set.
 ## What enforces it
 
 1. **Row-level security** on `parag.documents` and `parag.chunks`, `ENABLE` + `FORCE`, with one
-   read policy for `parag_query`: `acl_principals && (SELECT parag.current_principals())`.
+   read policy for `parag_query`: `acl_principals && (SELECT parag.current_principals())`, **and**
+   the row's source is not hidden (`parag.hidden_sources()`), **and** its ACL has not expired
+   (`acl_valid_until IS NULL OR acl_valid_until > (SELECT parag.clock())`). The doctor refuses a
+   policy that lacks any of the three.
 2. **Fail closed:** `current_principals()` returns an empty array when the setting is unset, empty
    or blank. It never raises.
 3. **Transaction-local principals:** `set_config('parag.principals', …, true)` inside `scoped()`,
@@ -58,11 +61,36 @@ the principals set for its transaction**, and sees nothing when none are set.
    `scoped()` on the query engine. The exact path's explicit `acl_principals && …` filter is there
    for the planner, in addition to RLS. The leak test searches both paths for every person after
    every step, and a planted search through the ingest role is caught.
-10. **No definer-rights views** in `parag` (a test fails if one appears).
+10. **No definer-rights views** in `parag` (a test fails if one appears). One definer-rights
+   function exists, `parag.hidden_sources()`: it returns source names only, so the query role can
+   apply the staleness rule without reading `sync_state` (cursors, errors).
 11. **Principal ids are validated** before they reach the setting: no control characters, so no
    newline can split one principal into two, and no leading or trailing
    whitespace, so two principals cannot differ only by a space. The database repeats the
    control-character rule as CHECK constraints on `memberships` and on document ACLs.
+
+12. **Fail closed on staleness.** Every kind of pass (change feed, identity poll, reconcile)
+   vouches for a source with the clock at its START; a source with any kind missing or older than
+   its `max_age` is hidden by the policy itself, on documents, chunks and both search paths. A
+   sync that stops, fails, or never ran cannot leave stale permissions readable for longer than
+   the limit. A pass that started before a revocation never vouches for it, however late it ends.
+13. **Expiry at the moment.** A grant with an expiry (Drive) stops counting at that moment, by the
+   database clock, without waiting for a sync: the document is hidden until a pass recomputes its
+   ACL.
+14. **Only the owner can move the clock.** `parag.clock()` is `now()` unless `parag.sync_clock` is
+   frozen (tests and benches). The query and ingest roles can read it, never write it; `parag db
+   doctor` reports a frozen clock.
+15. **The mass-delete guard fails closed.** A pass that would delete too much holds the deletes and
+   hides the source (it keeps applying everything else, revocations included); deleted documents
+   are never readable meanwhile. Only a reconcile that sees the documents again, or an operator's
+   `--allow-mass-delete`, clears it.
+16. **Jobs run as the ingest role.** `parag worker` and `parag sync` refuse the owner and
+   superusers. The job queue (`parag_jobs`) is reachable by the ingest role only.
+17. **The incremental leak test** (`tests/test_leak_incremental.py`, CI job `leak`, machine
+   `incremental`): random native changes, change feeds, identity polls, reconciles, clock moves and
+   lost feed histories in any order. Every source that owes no pass (each change is tagged with the
+   pass the real API would let catch it) must match its oracle exactly; documents parag hides on
+   purpose (stale, blocked, expired awaiting the sweep) may only be withheld, never leaked.
 
 ## Known limits (stated, not hidden)
 
@@ -105,20 +133,29 @@ the principals set for its transaction**, and sees nothing when none are set.
   revocation.
 - **Copied content.** If a user who may read a document pastes it somewhere else, the copy has the
   permissions of where it was pasted. Out of scope.
-- **Changes between syncs.** parag is as fresh as its last sync. A revoked share, an expired
-  Drive permission or a removed group member stays visible until the next sync picks it up. Drive
-  expiry is known in advance, so phase 4 stores the earliest expiry per document and stops
-  returning it at that moment, instead of waiting for a sync.
-  Phase 4 adds change feeds, measures revocation latency per source and fails closed when a source
-  is past its staleness limit. Until then, run syncs often.
-- **Flattened ACLs follow group changes only through a sync.** Confluence pages under a view
-  restriction list users, not groups; a group membership change reaches them on the next sync.
+- **Revocation latency is not zero.** A revocation stays readable until the pass that can see it
+  runs: about a minute for what a change feed reports, five for what the identity poll sees, an hour
+  for what only a reconcile finds (Confluence restrictions and space permissions, GitHub's org base
+  permission), by the default schedule. If that pass stops running, the source is hidden once that
+  kind is older than its `max_age`. Measured per source and change type in
+  [benchmarks.md](benchmarks.md); shorten the schedule and limits for sensitive sources.
+- **An expiring grant hides the whole document.** parag stores the earliest expiry per document,
+  not per grant, so other readers lose it too until the next `changes` pass recomputes the ACL
+  (within a minute by default). Fails closed; costs availability, never safety.
+- **Which sources are hidden is visible to the query service** (`parag.hidden_sources()`, and the
+  doctor's notes). It is operational state, not anyone's documents.
+- **A frozen clock is an owner's lever.** Freezing `parag.sync_clock` in the past would bring back
+  expired grants and stale sources. Only the owner role can, and the owner can change policies
+  anyway; the doctor reports it.
+- **Change feeds are taken on trust for completeness, not content.** A source whose feed silently
+  drops a revocation is covered only by the reconcile (and its staleness limit). The fakes report
+  exactly what the real APIs document; phases 5–7 check that against the real ones.
 - **The oracle is only as good as the fake.** The leak test proves that the mapping agrees with
   the fake sources' models of Drive, Confluence and GitHub. Where a model is wrong about the real
   source, both can agree and still be wrong. Real-source runs (phases 5–7) check the models; rules
   the fakes do not model grant nothing.
-- **An empty listing deletes a source's documents.** If a source wrongly returns nothing, the full
-  sync removes everything from it. That is safe (it denies) but disruptive; phase 4 adds a
-  mass-delete threshold.
 - **A source that is no longer synced keeps its rows** (documents, links, memberships) until it is
-  removed by hand. Phase 4's staleness limit hides them once the source is past its limit.
+  removed by hand; the staleness limit hides its documents once it is past its limit.
+- **Small sources can lose most of their documents in one pass.** The mass-delete guard needs at
+  least 50 deletions (and 20 % of the source) before it holds them, so a 30-document source that
+  wrongly lists nothing is emptied. That denies, never leaks.

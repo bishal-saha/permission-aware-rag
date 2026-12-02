@@ -82,6 +82,22 @@ sync **source user ids**. The sync resolves them through `identity_links`, and o
 source marks **verified** counts. An unresolvable user gets no access and is counted in the sync
 report (`unresolved_users`).
 
+## How changes reach parag
+
+Events only speed things up; the reconcile is the safety net. Each fake records an event only
+where its real API reports one, and every kind of native change is tagged with the pass that
+catches it (`connectors/fake/feed.py`, `CATCHES` in each fake). The incremental leak test holds
+the mapping to that, and `bench/revocation_latency.py` times it.
+
+| Source | Change feed (`changes`) | Identity poll (`identity`) | Only the reconcile | Time alone |
+|---|---|---|---|---|
+| Drive (changes API) | share added or removed, role or `view` changed, link discovery changed, limited access toggled, move, new file, edit, rename, delete (a folder's change reaches every file below it) | Google group membership (never in the Drive feed) | `include_link_shares` changed (parag's own mapping) | a share's `expirationTime` passing (row-level security hides the document at that moment) |
+| Confluence (v1: CQL polling) | page edited, renamed or created | group membership, an account's email shown or hidden (flattened ACLs are re-read) | view restrictions, space permissions, moves, deletions | - |
+| GitHub (App webhooks) | `push` (files), `member` (collaborators), `team_add` / `team` (a team's repo grant, re-parenting), `membership` / `organization` (team and org membership), `repository` (visibility) | an account's email or its verification (not org events) | the org base permission (no webhook) | - |
+
+A change feed that loses its history (a cursor too old) says so (`complete=False`), and the pass
+queues a reconcile instead of guessing.
+
 ## The oracle's answers
 
 | Answer | Meaning | parag must |

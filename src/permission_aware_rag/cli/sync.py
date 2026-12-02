@@ -31,6 +31,47 @@ def parse_duration(value: str) -> timedelta:
     return timedelta(**{_UNITS[m.group(2)]: int(m.group(1))})
 
 
+def format_age(age: timedelta) -> str:
+    """15m, 3h, 2d, 90s: the same form `parse_duration` reads."""
+    seconds = int(age.total_seconds())
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds % size == 0 and seconds >= size:
+            return f"{seconds // size}{unit}"
+    return f"{seconds}s"
+
+
+def summary(report: object) -> str:
+    """One line per pass, for people."""
+    from permission_aware_rag.ingest.embed import EmbedReport
+    from permission_aware_rag.sync.engine import SyncReport
+
+    if isinstance(report, EmbedReport):
+        return f"embed: {report.embedded} chunks with {report.model}"
+    if not isinstance(report, SyncReport):
+        return str(report)
+    if report.needs_reconcile:
+        return f"{report.source}: the change feed cannot say what changed; a reconcile is needed"
+    parts = [
+        f"{n} {label}"
+        for n, label in (
+            (report.changes, "feed entries"),
+            (report.added, "added"),
+            (report.acl_updated, "ACLs updated"),
+            (report.content_updated, "content updated"),
+            (report.metadata_updated, "renamed"),
+            (report.deleted, "deleted"),
+            (report.expired, "expired re-read"),
+            (report.unresolved_users, "unresolved users"),
+            (report.failed, "failed"),
+        )
+        if n
+    ]
+    line = f"{report.source}: " + (", ".join(parts) if parts else "no changes")
+    if report.blocked:
+        line += f"; BLOCKED: {report.held_deletes} deletes held by the mass-delete guard"
+    return line
+
+
 def policy_from(settings: Settings) -> SyncPolicy:
     return SyncPolicy(
         mass_delete_min=settings.mass_delete_min,
@@ -138,7 +179,7 @@ def sync_run(
     finally:
         ingest.dispose()
     for r in reports:
-        console.print(escape(str(r)))
+        console.print(escape(summary(r)))
 
 
 @sync_app.command("status")
@@ -171,7 +212,7 @@ def sync_status() -> None:
                 s.source,
                 k.kind,
                 f"{k.fresh_as_of:%Y-%m-%d %H:%M:%S}" if k.fresh_as_of else "never",
-                str(k.max_age),
+                format_age(k.max_age),
                 f"{k.last_run_at:%H:%M:%S}" if k.last_run_at else "-",
                 state,
             )
@@ -209,7 +250,7 @@ def sync_limits(
             freshness.set_max_age(conn, source, kind, age)
     finally:
         ingest.dispose()
-    console.print(f"{source} {kind}: max age {age}")
+    console.print(f"{source} {kind}: max age {format_age(age)}")
 
 
 def worker(
@@ -236,8 +277,9 @@ def worker(
     jobs.runtime = _runtime(settings, ingest)
     console.print(
         f"Worker: {', '.join(sorted(jobs.runtime.connectors))} "
-        f"(changes every {schedule.every['changes']}, identity {schedule.every['identity']}, "
-        f"reconcile {schedule.every['reconcile']})"
+        f"(changes every {format_age(schedule.every['changes'])}, "
+        f"identity {format_age(schedule.every['identity'])}, "
+        f"reconcile {format_age(schedule.every['reconcile'])})"
     )
     try:
         if once:

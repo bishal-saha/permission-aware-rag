@@ -7,12 +7,15 @@ can only ever see chunks the asking user may open at the source.
 
 > **The invariant:** no query returns a chunk the user cannot open in the source system.
 
-**Status:** phase 3 of 9. Documents and their permissions sync from **three fake sources** that
+**Status:** phase 4 of 9. Documents and their permissions sync from **three fake sources** that
 model Google Drive, Confluence and GitHub, get parsed, chunked and embedded (a local model by
 default, no API key), and are searchable through `parag ask` and a `POST /query` API, with every
-search running under row-level security. A property-based leak test checks all of it. **No real
-source is connected yet:** everything is proven on fake sources only, and the fakes are models of
-the real rules ([docs/permission-model.md](docs/permission-model.md)).
+search running under row-level security. A background worker keeps them current from each
+source's change feed, identity poll and a periodic reconcile; a source that falls behind is
+hidden, and an expired share stops working at its expiry. Two property-based leak tests check all
+of it, and the time a revocation takes to reach search is measured per source and kind of change.
+**No real source is connected yet:** everything is proven on fake sources only, and the fakes are
+models of the real rules ([docs/permission-model.md](docs/permission-model.md)).
 
 ## How it works (so far)
 
@@ -28,6 +31,10 @@ the real rules ([docs/permission-model.md](docs/permission-model.md)).
   little (filter, then sort every visible chunk: full recall) and **HNSW** for wide readers (fast,
   ~0.97 recall). An approximate index alone loses about half the true results for a reader who can
   see 0.1 % of the corpus; see [docs/benchmarks.md](docs/benchmarks.md).
+- **Fail closed when behind.** Each source must have been vouched for recently by every kind of
+  sync pass (change feed, identity poll, reconcile); otherwise row-level security hides all of its
+  documents until it catches up. A share with an expiry stops counting at that moment, by the
+  database clock, without waiting for a sync.
 - More: [docs/architecture.md](docs/architecture.md).
 
 ## Quick start
@@ -157,6 +164,35 @@ $ curl -s -X POST localhost:8091/query \
 The response never says how many documents exist or are hidden; `complete` is `false` only when
 fewer than `k` chunks came back. Without the key the API answers `401`.
 
+## Keeping up: the sync engine
+
+`parag worker` runs the passes on a schedule (Procrastinate, on the same Postgres): the change feed
+every minute, the identity poll every 5 minutes, the reconcile every hour. A pass can also be run
+by hand, and `parag sync status` shows how fresh each source is (here on the demo, which the
+worker serves from the same seeded fake world; the demo is vouched for 10 years, a real source for
+15 minutes, 30 minutes and 3 hours by default):
+
+```console
+$ uv run parag sync run github --kind identity
+github: no changes
+$ uv run parag sync status
+                  Sync freshness at 2026-12-02 00:55:52 UTC
+┏━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━┓
+┃ source     ┃ kind      ┃ fresh as of         ┃ max age ┃ last run ┃ state ┃
+┡━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━┩
+│ confluence │ changes   │ 2026-12-02 00:55:50 │ 3650d   │ 00:55:50 │ fresh │
+│ confluence │ identity  │ 2026-12-02 00:55:50 │ 3650d   │ 00:55:50 │ fresh │
+│ confluence │ reconcile │ 2026-12-02 00:55:50 │ 3650d   │ 00:55:50 │ fresh │
+│ gdrive     │ changes   │ 2026-12-02 00:55:15 │ 3650d   │ 00:55:15 │ fresh │
+…
+$ uv run parag sync limits confluence reconcile 30m   # Confluence restrictions only reach parag by reconcile
+$ uv run parag worker
+```
+
+How long a revocation stays readable, by source and kind of change (the pass that catches it, its
+time on 2,000 documents, and the bound that holds even if that pass stops running):
+[docs/benchmarks.md](docs/benchmarks.md#revocation-latency-per-source-and-kind-of-change).
+
 ## Proof: the leak test
 
 The fake sources keep permissions in each product's own terms: Drive folders, limited-access
@@ -180,9 +216,9 @@ $ PARAG_EMBEDDING_MODEL=hash uv run parag demo synth --reset --check
 │ confluence │       600 │          82 │             45 │              101 │
 │ github     │       400 │           0 │             25 │              175 │
 └────────────┴───────────┴─────────────┴────────────────┴──────────────────┘
-Synced in 3.6s.
-Embedded 2000 chunks with hash-v1 in 3.4s.
-Checked 54 people x 2,000 documents = 108,000 pairs, 6 searches each in 15.6s: 0 leaks, 0
+Synced in 6.7s.
+Embedded 2000 chunks with hash-v1 in 3.5s.
+Checked 54 people x 2,000 documents = 108,000 pairs, 6 searches each in 15.4s: 0 leaks, 0
 over-denials.
 ```
 
@@ -193,10 +229,14 @@ unverified GitHub email): they grant nothing, by design.
 
 The property-based test (`tests/test_leak_property.py`) goes further: random sequences of native
 permission changes, a resync and re-embed after each, and the same check (searches included) after
-every step. CI runs 10,000 sequences on every push (`leak` job, 16 shards); locally:
+every step. The incremental one (`tests/test_leak_incremental.py`) resyncs nothing on its own: native
+changes, change-feed passes, identity polls, reconciles, clock moves and lost feed histories come
+in any order, and every source that owes no pass must match its oracle exactly. CI runs 10,000
+sequences of each on every push (`leak` job, 16 shards each); locally:
 
 ```console
-$ make leak-test    # 10,000 sequences, one shard per core (up to 8)
+$ make leak-test                # 10,000 sequences, one shard per core (up to 8)
+$ make leak-test-incremental    # the same for the incremental machine
 ```
 
 ## Development
@@ -204,8 +244,9 @@ $ make leak-test    # 10,000 sequences, one shard per core (up to 8)
 ```console
 $ make check        # ruff, mypy --strict, all tests (starts Postgres in Docker via testcontainers)
 $ make test-unit    # only the tests that need no database
-$ make leak-test    # the 10,000-sequence leak test
+$ make leak-test    # the 10,000-sequence leak test (and make leak-test-incremental)
 $ make bench        # recall under row-level security by reader breadth (empty database)
+$ make bench-revocation   # revocation latency per source and kind of change (empty database)
 $ PARAG_TEST_MODEL=sentence-transformers/all-MiniLM-L6-v2 uv run --extra local pytest -m model
 ```
 

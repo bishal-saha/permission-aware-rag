@@ -1,4 +1,4 @@
-.PHONY: check fmt test test-unit leak-test bench
+.PHONY: check fmt test test-unit leak-test leak-test-incremental bench bench-revocation
 
 check:
 	uv run ruff check .
@@ -20,7 +20,16 @@ test-unit:
 leak-test:
 	tools/leak-test 10000
 
+# The same for the incremental machine (change feeds, identity polls, reconciles, the clock).
+leak-test-incremental:
+	tools/leak-test 10000 "" incremental
+
 # Recall under row-level security by reader breadth, both query paths (needs an empty database and
 # the PARAG_* settings; results in bench/results/).
 bench:
 	uv run python bench/recall_by_breadth.py
+
+# Revocation latency per source and kind of change on the fake sources (needs an empty database and
+# all three PARAG_*_DATABASE_URL settings; results in bench/results/).
+bench-revocation:
+	uv run python bench/revocation_latency.py
