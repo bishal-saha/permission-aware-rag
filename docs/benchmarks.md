@@ -31,8 +31,7 @@ should take over.
 ### Reference run (2026-12-01)
 
 Postgres 18 with pgvector 0.8.7 in Docker on a 12-core workstation, through the README's Compose
-database. These numbers are from the reference implementation. The public repo publishes numbers
-from its own runs.
+database.
 
 | Breadth | Visible chunks | Recall@10 HNSW (mean / min) | HNSW fills k | Exact p50 / p95 ms | HNSW p50 / p95 ms | auto picks |
 |---|---|---|---|---|---|---|
@@ -105,8 +104,7 @@ the document?
 ### Reference run (2026-12-02)
 
 Postgres 18 with pgvector 0.8.7 in Docker on a 12-core workstation, through the README's Compose
-database; 5 trials each (1 for the base permission, which can be revoked only once). These numbers
-are from the reference implementation. The public repo publishes numbers from its own runs.
+database; 5 trials each (1 for the base permission, which can be revoked only once).
 
 | Source | Revocation | Caught by | Pass p50 / p95 ms | Worst case (default schedule) | Fail-closed bound |
 |---|---|---|---|---|---|
