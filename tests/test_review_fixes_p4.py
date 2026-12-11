@@ -1,4 +1,4 @@
-"""Phase-4 review findings, each pinned by a test (devlogs/2026-12-02_phase-4-sync-engine.md)."""
+"""Phase-4 review findings, each pinned by a test."""
 
 from datetime import timedelta
 
